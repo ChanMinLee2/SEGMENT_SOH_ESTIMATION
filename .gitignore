@@ -23,3 +23,8 @@
 *.egg-info/
 build/
 docs/*
+# R0: model_lib copied in; run outputs stay local
+model_lib/results/
+check_runs/
+checks/_work/
+checks/_golden/

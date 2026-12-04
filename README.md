@@ -1,0 +1,2 @@
+# SEGMENT_SOH_ESTIMATION
+started from 261204

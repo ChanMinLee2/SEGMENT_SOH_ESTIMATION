@@ -11,7 +11,7 @@ requires-python = ">=3.10"
 # 이 저장소는 "패키지 배포"가 아니라 "sys.path 부트스트랩 제거"가 목적이다 —
 # pip install -e . 한 번이면 아래 모듈/패키지가 실행 위치(cwd)나 진입점 스크립트의
 # 파일 위치와 무관하게 항상 import 가능해진다. docs/REFATORING.md/PARAMETERS.md
-# 참고. 파이프라인 스텝 폴더(1_convert/~9_eval/)와 진단 도구는 패키지가 아니라
+# 참고. 파이프라인 스텝 폴더(1_convert/~6_eval/)와 진단 도구는 패키지가 아니라
 # "직접 실행하는 스크립트"라 여기 포함하지 않는다 — 어디서도 그 폴더를 import하지
 # 않는다(전수 확인됨).
 [tool.setuptools]

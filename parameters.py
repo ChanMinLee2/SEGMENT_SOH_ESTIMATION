@@ -1,5 +1,5 @@
 """
-parameters.py — run_pipeline.py 및 하위 스크립트(Step 1~9)의 파라미터 중앙 관리 파일.
+parameters.py — run_pipeline.py 및 하위 스크립트(Step 1~6)의 파라미터 중앙 관리 파일.
 
 - ACTIVE_*: run_pipeline.py의 CLI 플래그 기본값. 실행 시 CLI로 오버라이드 가능.
 - FIXED_*: CLI로 노출되지 않음 — 값을 바꾸려면 이 파일을 직접 수정.
@@ -20,18 +20,18 @@ from common.scenario.q_frac_ref import calib_path_tag, n2_path_tag, offset_path_
 # ═══════════════════════════════════════════════════════════════════════════
 
 # ── 스텝 범위 ────────────────────────────────────────────────────────────
-ACTIVE_FROM_STEP = 8                    # 파이프라인 시작 스텝 번호(1~9) — Step 4 데이터는
+ACTIVE_FROM_STEP = 5                    # 파이프라인 시작 스텝 번호(1~6) — Step 4 데이터는
                                          # 이미 추출돼 있어(ACTIVE_DATA_DIR/ACTIVE_SEG_DATA_DIR
-                                         # 경로 존재 확인) 학습(8)부터 시작
+                                         # 경로 존재 확인) 학습(5)부터 시작
 
 # ── 실행 환경 ────────────────────────────────────────────────────────────
 ACTIVE_WORKERS = 8                      # Step 1~4 데이터 처리 병렬 프로세스 수 상한
 ACTIVE_FORCE_EXTRACT = False            # Step 4 캐시 무시하고 강제 재추출 여부
 ACTIVE_DATASET = "all"                  # Step 1~2 대상: mit|hust|tju|calce|all
 FIXED_DATASET_GROUP = "lfp"             # Step 4 데이터셋 그룹: lfp|ncm|all
-FIXED_CANONICAL_DATASETS = ["MIT", "HUST"]  # Step 8~9에서 실제 로드할 데이터셋 목록
+FIXED_CANONICAL_DATASETS = ["MIT", "HUST"]  # Step 5~6에서 실제 로드할 데이터셋 목록
 
-# ── 학습(Step 8) ─────────────────────────────────────────────────────────
+# ── 학습(Step 5) ─────────────────────────────────────────────────────────
 ACTIVE_MAX_EPOCHS = None                # 최대 학습 에폭. None=yaml 기본값(500)
 ACTIVE_PATIENCE = None                  # 조기종료 patience(에폭 수). None=60
 ACTIVE_CKPT_SELECT_RULE = "tiebreak"    # 체크포인트 선택 규칙 — "legacy": val 개선(≥ε) 또는 sat이
@@ -82,7 +82,7 @@ N_HI_TO_ENV = {
 ACTIVE_P1_TAG = "hi63_scen_trm_union_nowarm_tiebreak_l0-2e-4_n2-20"  # 산출물 파일명에 붙는 실행 태그
 ACTIVE_REP_CELLS = None                 # 대표 셀 목록. None=데이터셋별 5개 자동 선정
 
-# ── 축 설정(Step 4~9 공통, q_frac_ref) — 이 딕셔너리가 유일한 소스 ──────────
+# ── 축 설정(Step 4~6 공통, q_frac_ref) — 이 딕셔너리가 유일한 소스 ──────────
 # 바꾸려면 이 딕셔너리를 직접 수정하거나 run_pipeline.py --axis-config로 통째로
 # 오버라이드(부분 오버라이드는 지원 안 함).
 ACTIVE_AXIS_CONFIG: dict = {
@@ -137,7 +137,7 @@ def _qfref_axis_tag(axis_cfg: dict) -> str:
 # 경로. 하드코딩 문자열이 아니라 위 ACTIVE_AXIS_CONFIG 자체에서 계산 — 축을 바꿀 때마다
 # 손으로 태그를 다시 조립할 필요 없음(ACTIVE_AXIS_CONFIG가 캐노니컬 조합이면 자동으로
 # FIXED_CANONICAL_DATA_DIR/FIXED_CANONICAL_SEG_DATA_DIR과 동일한 경로가 나옴).
-# Step 8~9(train/test) 전부 이 값을 공통으로 읽어서 같은
+# Step 5~6(train/test) 전부 이 값을 공통으로 읽어서 같은
 # 데이터를 보도록 맞춰져 있음(2026-10-10).
 _ACTIVE_AXIS_DIR = DATA_4_HI_ROOT / "q_frac_ref" / _qfref_axis_tag(ACTIVE_AXIS_CONFIG)
 ACTIVE_DATA_DIR = str(_ACTIVE_AXIS_DIR / "cycle").replace("\\", "/")
@@ -164,7 +164,7 @@ FIXED_SEG_AXIS = "q_frac_ref"           # 세그멘테이션 축 종류(다른 �
 # Step 4가 실제 추출한 데이터의 저장 경로. ACTIVE_AXIS_CONFIG를 이 조합에서 벗어나게
 # 바꾸면(예: tile_scope="full") Step 4는 다른 디렉터리(_qfref_tag가 자동으로 접미사를
 # 붙임)에 저장하므로, 이 상수를 손으로 고치는 대신 위 ACTIVE_DATA_DIR/
-# ACTIVE_SEG_DATA_DIR에 그 새 디렉터리를 지정할 것 — Step 8~9가 전부 그걸 읽는다.
+# ACTIVE_SEG_DATA_DIR에 그 새 디렉터리를 지정할 것 — Step 5~6가 전부 그걸 읽는다.
 _CANONICAL_AXIS_DIR = (
     DATA_4_HI_ROOT / "q_frac_ref"
     / "n1-35%_n2-20%_N-2_minpts5_lag-1_noise-3%_ou-200_calib-100_offA-5mA"
@@ -172,7 +172,7 @@ _CANONICAL_AXIS_DIR = (
 FIXED_CANONICAL_DATA_DIR = str(_CANONICAL_AXIS_DIR / "cycle").replace("\\", "/")
 FIXED_CANONICAL_SEG_DATA_DIR = str(_CANONICAL_AXIS_DIR / "seg").replace("\\", "/")
 
-# ── Step 8(SCR Phase 1 학습) ─────────────────────────────────────────────
+# ── Step 5(SCR Phase 1 학습) ─────────────────────────────────────────────
 FIXED_TRAIN_CYCLE_FRAC = None           # 학습에 쓸 사이클 비율(0~1). None=1.0(전체)
 FIXED_BETA_MIN = None                   # L0 게이트 온도(temperature) 최소값.
                                          # None=train.py 기본 0.1
@@ -184,10 +184,10 @@ FIXED_L0_NORM_CONSTANT = None           # L0 페널티 정규화 상수. None=n_
                                          # scen(n_scenarios=6)과 동일 압력으로 맞추려고 6
                                          # 고정 — 비교 끝나면 None으로 되돌릴 것.
 FIXED_VAL_RMSE_EPSILON = 0.00005        # 체크포인트 선택 시 val_rmse 개선 판정 최소폭
-FIXED_DEVICE = None                     # 연산 장치. None=auto(cuda 우선) — Step 8/9 공용
+FIXED_DEVICE = None                     # 연산 장치. None=auto(cuda 우선) — Step 5/6 공용
 FIXED_SCEN_K_COUNT = None               # 시나리오별 회귀 게이트 top-k 오버라이드.
                                          # None=cfg 기본값(25)
-# ── Step 9(평가) ──────────────────────────────────────────────────────────
+# ── Step 6(평가) ──────────────────────────────────────────────────────────
 FIXED_TEST_CHECKPOINT_OVERRIDE = None   # 평가에 쓸 체크포인트 경로 수동 오버라이드.
                                          # None=<run-dir>/checkpoints/best_by_saturation.pt
 
@@ -207,7 +207,7 @@ FIXED_STEP4_DIAG_MAXDEV_THRESH = {"discharge": 0.40, "charge": 0.25}  # 최대�
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# Step 8~9(train.py/test.py) 공통 모델/학습 설정
+# Step 5~6(train.py/test.py) 공통 모델/학습 설정
 # ═══════════════════════════════════════════════════════════════════════════
 # scenario.axis/axis_config·data.data_dir/seg_data_dir은 위 FIXED_SEG_AXIS/
 # ACTIVE_AXIS_CONFIG/FIXED_CANONICAL_DATA_DIR/SEG_DATA_DIR을 그대로 참조한다

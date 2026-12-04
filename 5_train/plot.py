@@ -1,5 +1,5 @@
 """
-8_train/plot.py — Step 8(train.py) 전용 시각화 모음.
+5_train/plot.py — Step 5(train.py) 전용 시각화 모음.
 
 _plot_loss_curves: train_log_v2.csv의 손실 항(mse/l0)과 평균 OFF HI 개수를 에폭별로 시각화.
 _plot_gate_probs : 방향 게이트(충전/방전)별 gate_prob 정렬 막대.

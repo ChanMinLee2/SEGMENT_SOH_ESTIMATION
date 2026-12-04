@@ -2,10 +2,10 @@
 model_lib/utils/gate_io.py — SCRModel 게이트 확률 JSON 저장/로드.
 
 2026-09-24: model_lib/legacy/train_scr.py(Stage0, 삭제됨)에서 v4가 실제로 계속 쓰는
-함수들만 옮겨온 것 — 8_train/train.py(저장)가 여기서 import한다. train_scr.py의 나머지(--phase 1/2 CLI,
+함수들만 옮겨온 것 — 5_train/train.py(저장)가 여기서 import한다. train_scr.py의 나머지(--phase 1/2 CLI,
 Stage0 학습 루프 등)는 git 히스토리에만 남아있다.
 
-2026-10-02: 시각화 함수 `_plot_gate_probs`는 8_train/plot.py로 옮겼다 — 이 파일은
+2026-10-02: 시각화 함수 `_plot_gate_probs`는 5_train/plot.py로 옮겼다 — 이 파일은
 이제 JSON 저장/로드 전용(다른 Step들이 plot.py를 스텝 폴더 로컬로 두는 관례와
 맞추기 위함). train.py는
 `from plot import _plot_gate_probs, _plot_loss_curves`로 가져다 쓴다.

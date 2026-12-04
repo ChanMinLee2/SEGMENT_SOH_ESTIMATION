@@ -46,7 +46,7 @@ class SCRModel(nn.Module):
             # 크기를 n_scenarios 대신 이 값으로 줄이고, 모든 시나리오를 그 뱅크로
             # 라우팅한다(_gate_group_map, _gate_group_assignment()). "공유 게이트로 먼저
             # 학습 후 branch_scen_gates()로 n_scenarios개로 분기"하는 웜스타트 커리큘럼
-            # 전용(8_train/train.py의 ACTIVE_WARMSTART_BRANCH_EPOCH).
+            # 전용(5_train/train.py의 ACTIVE_WARMSTART_BRANCH_EPOCH).
             #   1: 전체 시나리오가 단일 공유 게이트 1개
             #   2: 방향(충전/방전)별로 공유 게이트 2개(2026-10-10 추가 — 각 방향 안의
             #      시나리오 3개가 그 방향 게이트 하나를 공유, spec.charge_scenario_ids/

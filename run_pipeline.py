@@ -2,7 +2,7 @@
 run_pipeline.py
 
 LFP SOH Prediction 전체 파이프라인 실행기.
-데이터 전처리(Step 1~4)부터 모델 학습/평가(Step 8~9)까지 지원.
+데이터 전처리(Step 1~4)부터 모델 학습/평가(Step 5~6)까지 지원.
 
 2026-09-21 리팩토링: CLI 파라미터를 "자주 바꾸는 것"과 "거의 안 바꾸는 것"으로 나눠
 `parameters.py`로 옮겼다. `--include-stat-leak`/`--exclude-dqdv-leak` 두 불리언
@@ -15,7 +15,7 @@ LFP SOH Prediction 전체 파이프라인 실행기.
 오버라이드 가능하게 남겨둬서 이 파일 자체가 parameters.py 말고 또 하나의 파라미터
 입력 경로가 되어 있었다. 실험값을 바꾸려면 이제 parameters.py를 직접 고칠 것 — 한
 번만 다르게 돌려보고 싶으면(예: seed만 다르게) 이 스크립트를 거치지 말고 해당
-스텝 스크립트(예: `8_train/train.py --seed 123 ...`)를 직접 실행하면 된다(그쪽은
+스텝 스크립트(예: `5_train/train.py --seed 123 ...`)를 직접 실행하면 된다(그쪽은
 자기 CLI를 그대로 유지 — 이 정리는 run_pipeline.py 한 파일에만 적용).
 
 2026-08-15: Step 4(HI 추출)가 예전엔 항상 `--force`로 캐시를 무시하고 재추출했다
@@ -36,7 +36,8 @@ LFP SOH Prediction 전체 파이프라인 실행기.
 폴더 번호와 맞추려고 그대로 두며(7은 비어 있음), 폴더 번호 재정렬은 따로 한다.
 2026-12-04 R3: Step 6(HI 시너지 그룹 구성)과 시너지 다중공선성 판정을 제거했다(6도 비어 있음).
 2026-12-04 R4: Step 5(HI-시나리오 상호작용 검정)와 그 결과로 만들던 공유 게이트를 제거했다.
-지금 스텝은 1~4(데이터)와 8(학습)·9(평가)다.
+2026-12-04 R6: 빈 번호를 없애려고 학습·평가 폴더를 8·9번에서 5_train/·6_eval/로 개명하고 스텝 번호도
+8→5(학습), 9→6(평가)로 당겼다. 지금 스텝은 1~4(데이터)와 5(학습)·6(평가)다.
 
 2026-09-24: `5_model/`(코드 없이 과거 run 아카이브만 남아있던 폴더)을
 `legacy_results/`로 이름 변경하면서 생긴 번호 공백을 없애려고, HI 세그먼트
@@ -47,9 +48,9 @@ LFP SOH Prediction 전체 파이프라인 실행기.
 사용(실험값을 바꾸려면 parameters.py를 먼저 수정):
   python run_pipeline.py                          # 전체 파이프라인 (Step 1부터)
   python run_pipeline.py 2                        # Step 2부터 재실행
-  python run_pipeline.py 8                        # 학습+평가만 (Step 8~9)
-  python run_pipeline.py 8 --to-step 8            # 학습만(평가 제외)
-  python run_pipeline.py 9                        # 평가만(직전 Phase 1 run 자동 탐색)
+  python run_pipeline.py 5                        # 학습+평가만 (Step 5~6)
+  python run_pipeline.py 5 --to-step 5            # 학습만(평가 제외)
+  python run_pipeline.py 6                        # 평가만(직전 Phase 1 run 자동 탐색)
 """
 
 import argparse
@@ -102,10 +103,10 @@ STEPS = [
     # hi_correlation.py::main()이 끝에 자동으로 호출하도록 바꿔서, Step4는 이제
     # 엔트리 하나로 추출+상관분석+전체 플롯을 한 프로세스 안에서 전부 처리한다.
     (4, "HI 상관 분석",            "4_hi_analysis/hi_correlation.py",  [],                   False),
-    (8, "SCR Phase 1 학습(v4)",    "8_train/train.py",     [], False),
-    (9, "Phase 1 평가",           "9_eval/test.py", [], False),
+    (5, "SCR Phase 1 학습(v4)",    "5_train/train.py",     [], False),
+    (6, "Phase 1 평가",           "6_eval/test.py", [], False),
 ]
-N_STEPS = max(s[0] for s in STEPS)  # 번호에 빈 칸(5~7)이 있어 len(STEPS)가 아니라 최대 번호
+N_STEPS = max(s[0] for s in STEPS)  # 2026-12-04 R6부터 번호가 1~6으로 연속이라 len(STEPS)와도 같다(Step 4는 엔트리 1개)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -214,7 +215,7 @@ def main():
     args = parser.parse_args()
 
     # parameters.py에서 그대로 읽는 실행 파라미터 — 전부 CLI로 오버라이드 불가.
-    # 한 번만 다르게 돌려보고 싶으면 해당 스텝 스크립트(예: 8_train/train.py)를
+    # 한 번만 다르게 돌려보고 싶으면 해당 스텝 스크립트(예: 5_train/train.py)를
     # 직접 실행할 것 — 그쪽은 자기 CLI를 그대로 유지한다.
     workers = min(P.ACTIVE_WORKERS, os.cpu_count() or 1)
     force_extract = P.ACTIVE_FORCE_EXTRACT
@@ -236,13 +237,13 @@ def main():
 
     selected = [s for s in STEPS if args.from_step <= s[0] <= to_step]
 
-    # Step 8~9가 공유하는 실험 폴더 — seed는 원래 Step 8(학습) 전용 값이지만,
+    # Step 5~6가 공유하는 실험 폴더 — seed는 원래 Step 5(학습) 전용 값이지만,
     # 폴더명에 필요해서 여기서 한 번만 해석한다(train.py는 --seed/--split-seed가
     # 필수라 미지정 시 42로 채우는 것과 동일 규칙).
     _seed = seed if seed is not None else P.FIXED_DEFAULT_SEED
     run_ts = datetime.now().strftime("%m%d_%H%M")
     run_dir = _run_dir_for(run_ts, p1_tag, _seed)
-    if any(s[0] in (8, 9) for s in selected):
+    if any(s[0] in (5, 6) for s in selected):
         run_dir.mkdir(parents=True, exist_ok=True)
 
     print("\n" + "="*60)
@@ -250,10 +251,10 @@ def main():
     print("="*60)
     print(f"  스텝 범위   : {args.from_step} → {to_step}")
     print(f"  병렬 워커   : {workers}  (데이터 스텝 전용)")
-    if any(s[0] in (8, 9) for s in selected):
+    if any(s[0] in (5, 6) for s in selected):
         print(f"  실험 폴더   : {run_dir}")
-    if any(s[0] == 8 for s in selected):
-        print(f"  Phase1 설정 : parameters.py: P1_MODEL_CONFIG  (Step 8, train.py)")
+    if any(s[0] == 5 for s in selected):
+        print(f"  Phase1 설정 : parameters.py: P1_MODEL_CONFIG  (Step 5, train.py)")
         print(f"  Phase1 tag  : {p1_tag}")
         print(f"  n-hi        : {n_hi}")
         print(f"  hi-cost-weighted-l0: {hi_cost_weighted_l0}")
@@ -271,10 +272,10 @@ def main():
     total_t0 = time.time()
     failed: list[int] = []
 
-    # Phase 1 run_dir 핸드오프 (Step 8 → Step 9) — run_dir이 위에서 이미 확정돼 있으므로
+    # Phase 1 run_dir 핸드오프 (Step 5 → Step 6) — run_dir이 위에서 이미 확정돼 있으므로
     # 스냅샷-diff 없이 바로 쓴다. Step 8가 이번 실행에 없으면(예: `run_pipeline.py 9`만
     # 단독 실행) run_dir에 체크포인트가 실제로 있는지 확인해서, 없으면 최후 fallback한다.
-    p1_run_dir: Path | None = run_dir if any(s[0] == 8 for s in selected) else None
+    p1_run_dir: Path | None = run_dir if any(s[0] == 5 for s in selected) else None
     if p1_run_dir is None and (run_dir / "checkpoints").exists():
         p1_run_dir = run_dir
     run_src: str | None = None
@@ -283,31 +284,31 @@ def main():
         step_extra = list(extra)
 
         # (2026-10-02: Step 4~8의 축 정보 CLI 주입 블록을 여기서 완전히 제거했다 —
-        #    train.py(Step 8)가 마지막까지 --seg-axis/--axis-config를 CLI로 받던
+        #    train.py(Step 5)가 마지막까지 --seg-axis/--axis-config를 CLI로 받던
         #    스텝이었는데 이번 정리로 parameters.py: FIXED_SEG_AXIS/ACTIVE_AXIS_CONFIG를
         #    직접 읽게 바뀌어서, 이제 축 정보를 CLI로 받는 파이프라인 스텝이 하나도
         #    없다. axis_config 변수 자체는 위 요약 print에서만 계속 쓰인다.)
 
-        # ── Step 8(SCR Phase 1 학습, train.py) 전용 — 2026-10-02부로 --output-dir만
+        # ── Step 5(SCR Phase 1 학습, train.py) 전용 — 2026-10-02부로 --output-dir만
         #    남고 나머지(seg-axis/axis-config/data-dir/seg-data-dir/charge-m/
         #    discharge-m/scen-k/seed/split-seed/train-cycle-frac/beta-min/device/
         #    max-epochs/patience/batch-size/tag/lambda-l0-override/
         #    l0-warmup-epochs-override/l0-norm-constant/hi-cost-weighted-l0/
         #    val-rmse-epsilon)는 전부 train.py 자신이 parameters.py에서 직접 읽는다 ──────
-        if num == 8:
+        if num == 5:
             step_extra += ["--output-dir", str(run_dir)]
 
             if n_hi != 66:
-                print(f"\n  [안내] SOH_EXCLUDE_STAT_LEAK/SOH_EXCLUDE_DQDV_LEAK을 Step 8~9 "
+                print(f"\n  [안내] SOH_EXCLUDE_STAT_LEAK/SOH_EXCLUDE_DQDV_LEAK을 Step 5~6 "
                       f"하위 프로세스 환경에 명시 주입합니다(N_HI={n_hi}).")
             else:
                 print(f"\n  [안내] N_HI=66(전부 포함) — SOH_EXCLUDE_STAT_LEAK=0/"
                       "SOH_EXCLUDE_DQDV_LEAK=0을 하위 프로세스 환경에 명시 주입합니다.")
 
-        # ── Step 9(평가, test.py) 전용 — 2026-10-02부로 --run-dir만 남고 나머지
+        # ── Step 6(평가, test.py) 전용 — 2026-10-02부로 --run-dir만 남고 나머지
         #    (checkpoint/rep-cells/device)는 전부 test.py 자신이 parameters.py에서
         #    직접 읽는다(train.py 정리와 동일 원칙) ──────────
-        if num == 9:
+        if num == 6:
             run_src = str(p1_run_dir) if p1_run_dir else None
             if run_src is None:
                 latest = _latest_p1v2_run_dir()
@@ -317,16 +318,16 @@ def main():
                 print(f"\n  → run-dir (평가 대상): {run_src}")
             else:
                 print("\n  [경고] Phase 1 run 디렉터리를 찾을 수 없습니다. "
-                      "--run-dir을 직접 지정하려면 9_eval/test.py를 따로 실행하세요.")
+                      "--run-dir을 직접 지정하려면 6_eval/test.py를 따로 실행하세요.")
 
-        # v0~v4 체크포인트 계보는 N_HI를 학습(8)/평가(9) 전부 동일하게 맞춰야 한다(전부 build_datasets를 거쳐 N_HI가
+        # v0~v4 체크포인트 계보는 N_HI를 학습(5)/평가(6) 전부 동일하게 맞춰야 한다(전부 build_datasets를 거쳐 N_HI가
         # 이 값에 따라 갈리는 스크립트들). run_step()의 env = os.environ.copy()가 호출
         # 셸의 기존 환경변수를 그대로 물려받으므로, 매번 두 값을 명시적으로 "0"/"1"로
         # 못박아 호출 셸 상태와 무관하게 만든다(2026-09-20 버그 수정 — 예전엔 "필요할
         # 때만 추가"라 호출 셸에 이미 SOH_EXCLUDE_STAT_LEAK=1이 켜져 있으면 --n-hi 66을
         # 줘도 못 지워서 조용히 무시됐음).
         _extra_env = None
-        if num in (8, 9):
+        if num in (5, 6):
             _exclude_stat_leak, _exclude_dqdv_leak = P.N_HI_TO_ENV[n_hi]
             _extra_env = {
                 "SOH_EXCLUDE_STAT_LEAK": _exclude_stat_leak,
@@ -335,11 +336,11 @@ def main():
         ok = run_step(num, name, script, step_extra, use_workers, workers,
                        extra_env=_extra_env)
 
-        if num == 8:
+        if num == 5:
             if ok:
                 print(f"  → Phase 1 run dir: {p1_run_dir}")
             else:
-                print(f"  [경고] Step 8 실패 — run dir({p1_run_dir})에 체크포인트가 없을 수 있습니다.")
+                print(f"  [경고] Step 5 실패 — run dir({p1_run_dir})에 체크포인트가 없을 수 있습니다.")
 
         if not ok:
             failed.append(num)
@@ -347,10 +348,10 @@ def main():
                 print("  파이프라인 중단.")
                 sys.exit(1)
 
-        # ── Step 9 완료 후: 회귀 입력 HI 매트릭스 자동 생성(체크포인트 log_alpha 기준) —
+        # ── Step 6 완료 후: 회귀 입력 HI 매트릭스 자동 생성(체크포인트 log_alpha 기준) —
         # 순수 시각화 부산물이라 실패해도 파이프라인 전체를 막지 않는다. ──
-        if num == 9 and ok and run_src:
-            plot_script = ROOT / "9_eval" / "plot_hi_selection_split.py"
+        if num == 6 and ok and run_src:
+            plot_script = ROOT / "6_eval" / "plot_hi_selection_split.py"
             print(f"\n  → HI 선택 매트릭스 플랏 생성: {run_src}")
             subprocess.run(
                 [sys.executable, str(plot_script), "--run-dir", str(run_src)],

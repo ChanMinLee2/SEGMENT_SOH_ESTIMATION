@@ -1,5 +1,5 @@
 """
-9_eval/test.py
+6_eval/test.py
 
 train.py가 저장한 체크포인트(checkpoints/best_by_saturation.pt)를 test split에서 평가하고,
 대표 셀의 용량곡선 비교 플랏을 그린다. run_dir/config.yaml(트레이너가 저장한 완전히 해석된
@@ -12,12 +12,12 @@ config.yaml에 분류기·시나리오 키가 noscen 의미와 다른 값으로 
 
 사용 예(--run-dir은 2026-09-23 재배치 이전의 기존 run 경로도 그대로 쓸 수 있다 — results/
 자체는 안 옮겼음):
-  python 9_eval/test.py --run-dir legacy_results/experiments/phase1_lab/results/p1v2_runs/<run>
+  python 6_eval/test.py --run-dir legacy_results/experiments/phase1_lab/results/p1v2_runs/<run>
 
 2026-10-02: --run-dir을 제외한 모든 CLI 인자를 제거했다(train.py 정리와 동일 원칙) —
 checkpoint/rep-cells/device 전부 parameters.py에서만 읽는다. --run-dir만 예외인 이유는
 다른 스텝의 --output-dir과 동일(평가 대상 run을 고르는 값이라 parameters.py
-단일 소스로 복원 불가 — run_pipeline.py가 직전 Step 8 run 또는 최신 run을 찾아 넘겨줌).
+단일 소스로 복원 불가 — run_pipeline.py가 직전 Step 5 run 또는 최신 run을 찾아 넘겨줌).
 
 같은 라운드에 main()도 단일 책임 원칙에 따라 서브함수로 분리했다(동작 변화 없는
 순수 구조 정리) — _resolve_run_and_config(run_dir/device/config.yaml/summary.json)
@@ -41,10 +41,10 @@ from types import SimpleNamespace
 from scipy.ndimage import gaussian_filter
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-# train.py는 8_train/에 있는 형제 스크립트라 그 폴더만 sys.path에 추가하면 된다
+# train.py는 5_train/에 있는 형제 스크립트라 그 폴더만 sys.path에 추가하면 된다
 # (data_directories/parameters/common/models/datasets/evaluation/utils 등은
 # pip install -e .로 어디서든 바로 import된다 — pyproject.toml 참고).
-sys.path.insert(0, str(PROJECT_ROOT / "8_train"))
+sys.path.insert(0, str(PROJECT_ROOT / "5_train"))
 
 for _stream in (sys.stdout, sys.stderr):
     if getattr(_stream, "encoding", "").lower() not in ("utf-8", "utf8"):

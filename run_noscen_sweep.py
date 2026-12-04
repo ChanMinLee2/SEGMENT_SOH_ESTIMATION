@@ -47,7 +47,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 PARAMS_PATH = ROOT / "parameters.py"
 PYTHON = sys.executable
-TRAIN_FROM_STEP = 8   # run_pipeline.py의 학습 스텝(학습→평가→선택 HI 그림)
+TRAIN_FROM_STEP = 5   # run_pipeline.py의 학습 스텝(학습→평가→선택 HI 그림)
 RUNS_DIR = ROOT / "model_lib" / "results" / "p1v2_runs"
 OUT_DIR = RUNS_DIR / "_noscen_1204"
 EXTRACTED_JSON = OUT_DIR / "extracted.json"
@@ -347,7 +347,7 @@ def _run(original: str, cfg: dict) -> None:
 
 def _legacy_ok(c: dict, s: dict) -> bool:
     """config.yaml·p1v2_summary.json에 지금 코드에 없는 구조(분류기·probe 게이트·공유 게이트·커널·시너지)가
-    켜져 있지 않은지: 9_eval/test.py가 평가 전에 쓰는 것과 같은 legacy_config 판정."""
+    켜져 있지 않은지: 6_eval/test.py가 평가 전에 쓰는 것과 같은 legacy_config 판정."""
     sys.path.insert(0, str(ROOT / "model_lib"))
     from utils.legacy_config import LegacyRunError, check_config, check_summary
     try:

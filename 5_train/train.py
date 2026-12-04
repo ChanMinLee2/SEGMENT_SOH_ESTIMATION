@@ -1,5 +1,5 @@
 """
-8_train/train.py
+5_train/train.py
 
 Stage1(체크포인트 선택 기준 변경) + Stage2(temperature annealing)를 적용한
 독립 Phase1 트레이너.
@@ -7,7 +7,7 @@ Stage1(체크포인트 선택 기준 변경) + Stage2(temperature annealing)를 
 2026-10-02: --output-dir를 제외한 모든 CLI 인자를 제거했다
 
 실행은 그냥:
-    python 8_train/train.py
+    python 5_train/train.py
 
 2026-10-02: main()을 단일 책임 원칙에 따라 7개 서브함수로 분리했다(동작 변화
 없는 순수 구조 정리) — t1_set_params_and_config(파라미터/컨피그) ->
@@ -63,7 +63,7 @@ from common.scenario import get_segmenter  # noqa: E402
 from utils.gate_io import (  # noqa: E402
     _save_scen_masks_to_json, _save_effective_regression_his,
 )
-# 시각화는 전부 8_train/plot.py(이 폴더 로컬, 2026-10-02에 _plot_gate_probs를
+# 시각화는 전부 5_train/plot.py(이 폴더 로컬, 2026-10-02에 _plot_gate_probs를
 # gate_io.py에서 이쪽으로 이동).
 from plot import _plot_loss_curves, _plot_gate_probs  # noqa: E402
 import parameters as P  # noqa: E402 — 축 설정 단일 소스(P.ACTIVE_AXIS_CONFIG)

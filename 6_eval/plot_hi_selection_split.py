@@ -1,5 +1,5 @@
 """
-9_eval/plot_hi_selection_split.py
+6_eval/plot_hi_selection_split.py
 
 회귀 입력 HI 매트릭스(HI × 방향 게이트, 2026-12-02 작성, 2026-12-04 R1에서 분류기 그림 제거).
 
@@ -21,7 +21,7 @@ json을 정답으로 쓴다(게이트는 열렸는데 회귀 입력에 없는 �
 같은 줄을 바로 비교할 수 있다.
 
 사용 예:
-  python 9_eval/plot_hi_selection_split.py --run-dir model_lib/results/p1v2_runs/<run>
+  python 6_eval/plot_hi_selection_split.py --run-dir model_lib/results/p1v2_runs/<run>
 """
 
 from __future__ import annotations

@@ -532,7 +532,7 @@ class FastTensorLoader:
 
 
 # ---------------------------------------------------------------------------
-# 최상위 빌더 — 8_train/train.py가 호출
+# 최상위 빌더 — 5_train/train.py가 호출
 # ---------------------------------------------------------------------------
 
 def _load_raw_dataframe(data_cfg: dict, spec: ScenarioSpec | None) -> pd.DataFrame:

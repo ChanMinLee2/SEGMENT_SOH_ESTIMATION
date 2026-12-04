@@ -3,7 +3,7 @@ SCR Trainer.
 
 2026-09-25: `SCRTrainer` 클래스(구식 `fit()`/`fit_laplace()`/`run_overfit_test()` 루프)
 삭제 — 유일한 호출자였던 `model_lib/legacy/train_scr.py`(Stage0)가 이미 삭제됐고,
-`8_train/train.py`는 처음부터 `SCRTrainer`를 인스턴스화하지 않고 자기 자신의 학습
+`5_train/train.py`는 처음부터 `SCRTrainer`를 인스턴스화하지 않고 자기 자신의 학습
 루프를 직접 구현한다(이 파일에서 재사용하는 건 아래 `L0LambdaScheduler`뿐). 같이
 쓰이던 `fit_laplace()`(Laplace UQ 적합)의 유일한 소비자도 사라져서
 `model_lib/utils/uncertainty.py`/`model_lib/evaluation/scr_evaluator.py`의

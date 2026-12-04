@@ -285,7 +285,7 @@ def _extract_one_cell(args) -> tuple:
     """반환: (seg_rows, cycle_rows, coverage).
 
     seg_rows: 세그먼트 인스턴스 1개당 행 1개(native seg 포맷, HI 컬럼 접미사 없음) —
-      모델 학습 입력(8_train)이 실제로 읽는 데이터. 한 (사이클,시나리오)에 n_samples개면
+      모델 학습 입력(5_train)이 실제로 읽는 데이터. 한 (사이클,시나리오)에 n_samples개면
       n_samples개 행이 그대로 남는다(2026-08-16 이전엔 row.update() 덮어쓰기로 마지막
       1개만 남았음 — docs/260816_RESULTS.md 참고).
     cycle_rows: 사이클 1개당 행 1개, dataset/cell_id/cycle/capacity_Ah만 포함(2026-09-28
@@ -483,7 +483,7 @@ def build_flat_correlation_df(df_seg: pd.DataFrame, df_cycle: pd.DataFrame) -> p
     save_extraction_results() 다음으로 직접 호출한다(2026-10-01 분리 — 이전엔
     load_or_extract() 안에서만 쓰여 비공개(`_` 접두)였다).
 
-    2026-08-16: 모델 학습(8_train)은 이제 df_seg를 그대로 읽으므로(세그먼트당 1행,
+    2026-08-16: 모델 학습(5_train)은 이제 df_seg를 그대로 읽으므로(세그먼트당 1행,
     docs/260816_RESULTS.md) 이 함수의 출력은 **학습에 쓰이지 않는다** — compute_correlations/
     plot_correlation/_plot_sample_hi가 기대하는 "사이클당 1행, 시나리오별 _{seg} 접미사
     컬럼" 형태를 맞춰주기 위한 순수 시각화·진단용 재구성이다. 같은 (사이클,시나리오)의

@@ -7,7 +7,7 @@
 
 각 사용처는:
     from data_directories import DATA_4_HI_ROOT
-또는(model_lib/*.py나 8_train/*.py처럼 PROJECT_ROOT와 join되는 상대경로 문자열이 필요한 경우):
+또는(model_lib/*.py나 5_train/*.py처럼 PROJECT_ROOT와 join되는 상대경로 문자열이 필요한 경우):
     from data_directories import DATA_4_HI_ROOT_STR
 """
 

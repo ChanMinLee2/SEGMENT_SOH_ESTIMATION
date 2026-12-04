@@ -15,7 +15,7 @@ requires-python = ">=3.10"
 # "직접 실행하는 스크립트"라 여기 포함하지 않는다 — 어디서도 그 폴더를 import하지
 # 않는다(전수 확인됨).
 [tool.setuptools]
-py-modules = ["data_directories", "parameters", "log_utils"]
+py-modules = ["data_directories", "parameters"]
 packages = [
     "common",
     "common.scenario",

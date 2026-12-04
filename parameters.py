@@ -20,17 +20,16 @@ from common.scenario.q_frac_ref import calib_path_tag, n2_path_tag, offset_path_
 # ═══════════════════════════════════════════════════════════════════════════
 
 # ── 스텝 범위 ────────────────────────────────────────────────────────────
-ACTIVE_FROM_STEP = 5                    # 파이프라인 시작 스텝 번호(1~9) — Step 4 데이터는
+ACTIVE_FROM_STEP = 8                    # 파이프라인 시작 스텝 번호(1~9) — Step 4 데이터는
                                          # 이미 추출돼 있어(ACTIVE_DATA_DIR/ACTIVE_SEG_DATA_DIR
-                                         # 경로 존재 확인) 5부터 시작(Step 5~7은 비어 있어
-                                         # 실제로는 8부터 실행)
+                                         # 경로 존재 확인) 학습(8)부터 시작
 
 # ── 실행 환경 ────────────────────────────────────────────────────────────
-ACTIVE_WORKERS = 8                      # Step 1~5 데이터 처리 병렬 프로세스 수 상한
+ACTIVE_WORKERS = 8                      # Step 1~4 데이터 처리 병렬 프로세스 수 상한
 ACTIVE_FORCE_EXTRACT = False            # Step 4 캐시 무시하고 강제 재추출 여부
 ACTIVE_DATASET = "all"                  # Step 1~2 대상: mit|hust|tju|calce|all
 FIXED_DATASET_GROUP = "lfp"             # Step 4 데이터셋 그룹: lfp|ncm|all
-FIXED_CANONICAL_DATASETS = ["MIT", "HUST"]  # Step 5~9에서 실제 로드할 데이터셋 목록
+FIXED_CANONICAL_DATASETS = ["MIT", "HUST"]  # Step 8~9에서 실제 로드할 데이터셋 목록
 
 # ── 학습(Step 8) ─────────────────────────────────────────────────────────
 ACTIVE_MAX_EPOCHS = None                # 최대 학습 에폭. None=yaml 기본값(500)
@@ -165,7 +164,7 @@ FIXED_SEG_AXIS = "q_frac_ref"           # 세그멘테이션 축 종류(다른 �
 # Step 4가 실제 추출한 데이터의 저장 경로. ACTIVE_AXIS_CONFIG를 이 조합에서 벗어나게
 # 바꾸면(예: tile_scope="full") Step 4는 다른 디렉터리(_qfref_tag가 자동으로 접미사를
 # 붙임)에 저장하므로, 이 상수를 손으로 고치는 대신 위 ACTIVE_DATA_DIR/
-# ACTIVE_SEG_DATA_DIR에 그 새 디렉터리를 지정할 것 — Step 5~9가 전부 그걸 읽는다.
+# ACTIVE_SEG_DATA_DIR에 그 새 디렉터리를 지정할 것 — Step 8~9가 전부 그걸 읽는다.
 _CANONICAL_AXIS_DIR = (
     DATA_4_HI_ROOT / "q_frac_ref"
     / "n1-35%_n2-20%_N-2_minpts5_lag-1_noise-3%_ou-200_calib-100_offA-5mA"

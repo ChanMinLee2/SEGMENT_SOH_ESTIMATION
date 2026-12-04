@@ -240,7 +240,7 @@ def t2_load_pkl_json(args: argparse.Namespace, params: SimpleNamespace) -> Simpl
     if args.output_dir:
         output_dir = Path(args.output_dir)
     else:
-        timestamp = datetime.now().strftime("%masks%d_%H%M")
+        timestamp = datetime.now().strftime("%m%d_%H%M")
         output_dir = RESULTS_DIR / f"{timestamp}_p1v2_{tag}_seed{seed}"
 
     train_ds, val_ds, test_ds, _norm = build_datasets(params.cfg, spec=params.spec)

@@ -3,7 +3,8 @@
 새 기준(parameters.py 기본값, 2026-12-04)
   데이터 : assign none + full 배치, 방향마다 길이 n2 세그먼트를 [0, 1-n2] 시작점에 n_seg개 같은 간격(n1·존 없음).
            형태 HI 6개의 BOL 기준 곡선은 같은 방향·같은 위치 슬롯의 첫 유효 세그먼트.
-  모델   : direction_gate_only: 충전·방전 게이트 하나씩, probe 게이트·분류기 없음, 공유 게이트(interaction json) 없음.
+  모델   : 충전·방전 방향 게이트 하나씩(유일한 구조). probe 게이트·분류기·공유 게이트·커널·시너지는 코드에서 제거됨
+           (2026-12-04 R1~R4, checks/check_removal.py).
   손실   : L0를 게이트 수(2)로 나눔(FIXED_L0_NORM_CONSTANT None). 옛 noscen은 6으로 나눠 같은 λ에서 압력이 1/3.
   평가   : oracle만(분류기가 없어 hard/soft 없음. 방향은 측정으로 알므로 oracle이 곧 배포 성능).
 
@@ -14,7 +15,8 @@
 판정: eq가 옛 nf보다 2 sd(MIT·HUST 0.038, TJU 0.064) 넘게 나쁘면 옛 구조로 돌아간다(2026-12-04 사용자 결정).
 
 단계
-  verify  : 사전 로직 검증(9_eval/check_noscen_stage0.py 36개) 항목별 PASS/FAIL → _noscen_1204/verify.log.
+  verify  : 코드 검증(checks/check_removal.py --quick, 통과 기록이 있는 마지막 단계의 정적·단위 항목)
+            항목별 PASS/FAIL → _noscen_1204/verify.log.
             train은 시작 전에 verify와 check를 자동으로 돌리고 하나라도 실패하면 학습하지 않는다.
   extract : 새 데이터 Step 4 강제 재추출(lfp 1회 = MIT·HUST, ncm 1회 = TJU). 끝나면 _noscen_1204/extracted.json에 기록.
   check   : 새 데이터 vs 옛 nf 데이터: 셀·세그먼트 위치(사이클·방향·q_frac)·형태 외 HI 57개가 같은지,
@@ -35,14 +37,17 @@
 from __future__ import annotations
 
 import json
+import os
+import re
+import subprocess
 import sys
 import time
 from pathlib import Path
 
-import run_ds_tune_sweep as sweep
-import run_hi63_union_scen_tr_sweep as base
-
-ROOT, PARAMS_PATH, PYTHON = base.ROOT, base.PARAMS_PATH, base.PYTHON
+ROOT = Path(__file__).resolve().parent
+PARAMS_PATH = ROOT / "parameters.py"
+PYTHON = sys.executable
+TRAIN_FROM_STEP = 8   # run_pipeline.py의 학습 스텝(학습→평가→선택 HI 그림)
 RUNS_DIR = ROOT / "model_lib" / "results" / "p1v2_runs"
 OUT_DIR = RUNS_DIR / "_noscen_1204"
 EXTRACTED_JSON = OUT_DIR / "extracted.json"
@@ -53,7 +58,7 @@ STRUCT_JSON = RUNS_DIR / "_struct_1201" / "infographic.json"
 SINCE = "1204"
 
 DATASETS = ("MIT", "HUST", "TJU")
-NCM = base.NCM_DATASETS
+NCM = {"TJU", "CALCE"}
 MIN_PER_RUN = {"MIT": 130, "HUST": 161, "TJU": 55}
 SD = {"MIT": 0.019, "HUST": 0.019, "TJU": 0.032}
 CELLS = {
@@ -66,6 +71,48 @@ OLD_NF_AXIS = {"n1": 0.35, "n2": 0.20, "n_samples": 2, "ref_lag": 1, "noise_amp"
                "assign": "none", "tile_scope": "full"}
 MORPH_COLS = [f"morph_{c}_{k}" for c in ("vt", "vq", "ve") for k in ("dtw", "frec")]
 _SEG_KEY = ["cycle", "_dir", "q_frac_lo", "q_frac_hi"]
+
+
+def _sub(text: str, pattern: str, repl: str, name: str, flags: int = re.M) -> str:
+    text, n = re.subn(pattern, repl, text, count=1, flags=flags)
+    assert n == 1, f"{name} 라인을 못 찾음"
+    return text
+
+
+def _selected_row(d):
+    import pandas as pd
+    f = d / "logs" / "train_log_v2.csv" if d else None
+    if f is None or not f.exists():
+        return None
+    log = pd.read_csv(f)
+    sel = log[log.is_selected == 1]
+    return sel.iloc[-1] if len(sel) else None
+
+
+def _pipeline_running() -> bool:
+    """다른 run_pipeline.py가 돌고 있는지(parameters.py를 서로 덮지 않게). 확인 실패 시 경고만."""
+    ps = ("Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
+          "Where-Object { $_.CommandLine -like '*run_pipeline.py*' } | Measure-Object | "
+          "Select-Object -ExpandProperty Count")
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                             timeout=60).stdout.strip()
+        return int(out or 0) > 0
+    except Exception as exc:  # noqa: BLE001
+        print(f"(실행 중 파이프라인 확인 실패: {exc})")
+        return False
+
+
+def _exec(cmd: list[str], log_path: Path) -> None:
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    t0 = time.time()
+    with open(log_path, "w", encoding="utf-8") as logf:
+        proc = subprocess.run(cmd, cwd=str(ROOT), stdout=logf, stderr=subprocess.STDOUT,
+                              stdin=subprocess.DEVNULL, env=env)
+    ok = proc.returncode == 0
+    print(f"  -> {'OK' if ok else f'FAIL(exit={proc.returncode})'}, {(time.time() - t0) / 60:.1f}분, 로그: {log_path}")
+    if not ok:
+        sys.exit(1)
 
 
 def _group(ds: str) -> str:
@@ -86,9 +133,9 @@ def make_cfg(cell: str, ds: str, seed: int = 42) -> dict:
 
 
 def _common(text: str, ds: str) -> str:
-    """데이터셋·그룹·고정 설정. 기본값(noscen·방향 게이트·L0 /2·공유 게이트 끔)은 parameters.py 그대로 두되,
+    """데이터셋·그룹·고정 설정. 기본값(L0 /2 등)은 parameters.py 그대로 두되,
     다른 스윕이 바꿔 놓았을 수 있는 값은 여기서 명시적으로 고정한다."""
-    S = base._sub
+    S = _sub
     g = _group(ds)
     text = S(text, r'^FIXED_DATASET_GROUP = "[a-z]+"', f'FIXED_DATASET_GROUP = "{g}"', "FIXED_DATASET_GROUP")
     if g != "lfp":
@@ -97,9 +144,6 @@ def _common(text: str, ds: str) -> str:
     text = S(text, r"^FIXED_CANONICAL_DATASETS = \[.*?\]", f"FIXED_CANONICAL_DATASETS = {json.dumps([ds])}",
              "FIXED_CANONICAL_DATASETS")
     fixed = [
-        (r'^ACTIVE_INTERACTION_JSON = \S+', 'ACTIVE_INTERACTION_JSON = ""'),
-        (r'^ACTIVE_KERNEL_FEATURES_PKL = \S+', 'ACTIVE_KERNEL_FEATURES_PKL = ""'),
-        (r'^ACTIVE_COMBINED_REDUNDANCY_JSON = \S+', 'ACTIVE_COMBINED_REDUNDANCY_JSON = ""'),
         (r'^FIXED_L0_NORM_CONSTANT = \S+', 'FIXED_L0_NORM_CONSTANT = None'),
         (r'^ACTIVE_N_HI = \d+', 'ACTIVE_N_HI = 63'),
         (r'^ACTIVE_CKPT_SELECT_RULE = "[a-z]+"', 'ACTIVE_CKPT_SELECT_RULE = "tiebreak"'),
@@ -107,16 +151,11 @@ def _common(text: str, ds: str) -> str:
         (r'^ACTIVE_SOH_BIN_WEIGHT_EDGES = .+$', 'ACTIVE_SOH_BIN_WEIGHT_EDGES = None'),
         (r'^ACTIVE_WARMSTART_BRANCH_EPOCH = \S+', 'ACTIVE_WARMSTART_BRANCH_EPOCH = None'),
         (r'^ACTIVE_SOC_REF_TO_REGRESSION = (True|False)', 'ACTIVE_SOC_REF_TO_REGRESSION = False'),
-        (r'^ACTIVE_USE_PROBE_KERNEL = (True|False)', 'ACTIVE_USE_PROBE_KERNEL = False'),
         (r'^ACTIVE_HI_COST_WEIGHTED_L0 = (True|False)', 'ACTIVE_HI_COST_WEIGHTED_L0 = False'),
         (r'^ACTIVE_MAX_EPOCHS = \S+', 'ACTIVE_MAX_EPOCHS = None'),
         (r'^ACTIVE_PATIENCE = \S+', 'ACTIVE_PATIENCE = None'),
         (r'^ACTIVE_BATCH_SIZE = \S+', 'ACTIVE_BATCH_SIZE = None'),
         (r'^(\s*)"regression_model": "\w+",', r'\1"regression_model": "transformer",'),
-        (r'^(\s*)"direction_gate_only": (True|False),', r'\1"direction_gate_only": True,'),
-        (r'^(\s*)"drop_probe_from_regression": (True|False),', r'\1"drop_probe_from_regression": True,'),
-        (r'^(\s*)"probe_union_into_scen": (True|False),', r'\1"probe_union_into_scen": False,'),
-        (r'^(\s*)"lambda_scen": [0-9.]+,', r'\1"lambda_scen": 0.0,'),
         (r'^(\s*)"tr_hi_tokens": "\w+",', r'\1"tr_hi_tokens": "block",'),
         (r'^(\s*)"tr_readout": "\w+",', r'\1"tr_readout": "mean",'),
         (r'^(\s*)"tr_attn_off": (True|False),', r'\1"tr_attn_off": False,'),
@@ -135,9 +174,9 @@ def _common(text: str, ds: str) -> str:
 
 
 def patch_train(original: str, cfg: dict) -> str:
-    S = base._sub
+    S = _sub
     text = _common(original, cfg["ds"])
-    text = S(text, r"^ACTIVE_FROM_STEP = \d+", "ACTIVE_FROM_STEP = 5", "ACTIVE_FROM_STEP")
+    text = S(text, r"^ACTIVE_FROM_STEP = \d+", f"ACTIVE_FROM_STEP = {TRAIN_FROM_STEP}", "ACTIVE_FROM_STEP")
     text = S(text, r"^ACTIVE_FORCE_EXTRACT = (True|False)", "ACTIVE_FORCE_EXTRACT = False", "ACTIVE_FORCE_EXTRACT")
     text = S(text, r"^ACTIVE_LAMBDA_L0_OVERRIDE = \S+", f"ACTIVE_LAMBDA_L0_OVERRIDE = {cfg['lambda_l0']!r}",
              "ACTIVE_LAMBDA_L0_OVERRIDE")
@@ -147,7 +186,7 @@ def patch_train(original: str, cfg: dict) -> str:
 
 
 def patch_extract(original: str, ds: str) -> str:
-    S = base._sub
+    S = _sub
     text = _common(original, ds)
     text = S(text, r"^ACTIVE_FROM_STEP = \d+", "ACTIVE_FROM_STEP = 4", "ACTIVE_FROM_STEP")
     return S(text, r"^ACTIVE_FORCE_EXTRACT = (True|False)", "ACTIVE_FORCE_EXTRACT = True", "ACTIVE_FORCE_EXTRACT")
@@ -170,7 +209,6 @@ def run_dir(cfg: dict):
 # ----------------------------------------------------------------- 추출 ----
 
 def extract(original: str, datasets: list[str], dry: bool) -> None:
-    import run_ablation_kernelroute_ckptrule as abl
     reps = {}
     for ds in datasets:
         reps.setdefault(_group(ds), ds)
@@ -184,7 +222,7 @@ def extract(original: str, datasets: list[str], dry: bool) -> None:
             continue
         PARAMS_PATH.write_text(patch_extract(original, ds), encoding="utf-8")
         t0 = time.time()
-        abl._run([PYTHON, str(ROOT / "run_pipeline.py"), "4", "--to-step", "4"], OUT_DIR / f"extract_{g}.log")
+        _exec([PYTHON, str(ROOT / "run_pipeline.py"), "4", "--to-step", "4"], OUT_DIR / f"extract_{g}.log")
         assert (d / "seg").is_dir(), f"{d}/seg 가 안 생김: 로그 확인"
         done = _extracted()
         done[g] = {"dir": str(d), "minutes": round((time.time() - t0) / 60, 1), "date": time.strftime("%Y-%m-%d %H:%M")}
@@ -262,21 +300,27 @@ def check(datasets: list[str]) -> bool:
 
 
 def verify() -> bool:
-    """사전 로직 검증(9_eval/check_noscen_stage0.py)을 돌려 항목별 PASS/FAIL을 출력하고 verify.log에 남긴다.
-    parameters.py 기본값을 읽으므로 패치 전에 돌린다."""
-    import os
-    import subprocess
+    """코드 검증: checks/check_removal.py --quick(정적·단위 항목)을 통과 기록이 있는 마지막 단계로 돌려
+    항목별 PASS/FAIL을 출력하고 verify.log에 남긴다. parameters.py 기본값을 읽으므로 패치 전에 돌린다."""
+    ledger = ROOT / "checks" / "_golden" / "ledger.json"
+    done = json.loads(ledger.read_text(encoding="utf-8")) if ledger.exists() else {}
+    passed = sorted(k for k, v in done.items() if v.get("ok"))
+    if not passed:
+        print("[verify] [FAIL] checks/_golden/ledger.json에 통과 기록이 없음")
+        return False
+    stage = passed[-1]
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
-    print("[verify] 사전 로직 검증 실행 (9_eval/check_noscen_stage0.py, 몇 분 걸림)")
-    proc = subprocess.run([PYTHON, str(ROOT / "9_eval" / "check_noscen_stage0.py")], cwd=str(ROOT),
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+    print(f"[verify] 코드 검증 실행 (checks/check_removal.py --stage {stage} --quick)")
+    proc = subprocess.run([PYTHON, "-X", "utf8", str(ROOT / "checks" / "check_removal.py"), "--stage", stage,
+                           "--quick"], cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", env=env)
     log = OUT_DIR / "verify.log"
     log.write_text(proc.stdout + "\n" + proc.stderr, encoding="utf-8")
     for line in proc.stdout.splitlines():
-        if line.startswith(("[PASS]", "[FAIL]", "총 ")):
-            print("  " + line)
-    ok = proc.returncode == 0 and "실패 0개" in proc.stdout
-    if proc.returncode != 0 and "총 " not in proc.stdout:
+        if line.lstrip().startswith(("[PASS]", "[FAIL]", "[quick]")):
+            print("  " + line.strip())
+    ok = proc.returncode == 0
+    if not ok and "[quick]" not in proc.stdout:
         print("  [FAIL] 검증 스크립트가 중간에 멈춤: " + (proc.stderr.strip().splitlines() or ["?"])[-1])
     print(f"[verify] {'전부 통과' if ok else '실패 있음'} → {log}")
     return ok
@@ -289,12 +333,11 @@ def build(cells: list[str], datasets: list[str], seeds: list[int]) -> list[dict]
 
 
 def _run(original: str, cfg: dict) -> None:
-    import run_ablation_kernelroute_ckptrule as abl
     print(f"\n{'=' * 70}\n{cfg['tag']}  seed {cfg['seed']}  ({CELLS[cfg['cell']][1]})\n{'=' * 70}")
     PARAMS_PATH.write_text(patch_train(original, cfg), encoding="utf-8")
     t0 = time.time()
     key = f"{cfg['tag']}_seed{cfg['seed']}"
-    abl._run([PYTHON, str(ROOT / "run_pipeline.py"), "5"], OUT_DIR / f"{key}.log")
+    _exec([PYTHON, str(ROOT / "run_pipeline.py"), str(TRAIN_FROM_STEP)], OUT_DIR / f"{key}.log")
     timing = json.loads(TIMING_JSON.read_text(encoding="utf-8")) if TIMING_JSON.exists() else {}
     timing[key] = round((time.time() - t0) / 60, 1)
     TIMING_JSON.write_text(json.dumps(timing, indent=2), encoding="utf-8")
@@ -302,16 +345,29 @@ def _run(original: str, cfg: dict) -> None:
 
 # ----------------------------------------------------------------- 수집 ----
 
+def _legacy_ok(c: dict, s: dict) -> bool:
+    """config.yaml·p1v2_summary.json에 지금 코드에 없는 구조(분류기·probe 게이트·공유 게이트·커널·시너지)가
+    켜져 있지 않은지: 9_eval/test.py가 평가 전에 쓰는 것과 같은 legacy_config 판정."""
+    sys.path.insert(0, str(ROOT / "model_lib"))
+    from utils.legacy_config import LegacyRunError, check_config, check_summary
+    try:
+        check_config(c)
+        check_summary(s)
+        return True
+    except LegacyRunError as e:
+        print(f"  ({e})")
+        return False
+
+
 def _row(cfg: dict, d: Path) -> dict:
     import yaml
     t = json.loads((d / "metrics" / "metrics.json").read_text(encoding="utf-8"))["test"]
     s = json.loads((d / "p1v2_summary.json").read_text(encoding="utf-8"))
     c = yaml.safe_load((d / "config.yaml").read_text(encoding="utf-8"))
     g = json.loads((d / "gates" / "regression_effective_HIs.json").read_text(encoding="utf-8"))
-    sel = sweep._selected_row(d)
+    sel = _selected_row(d)
     nseg = sum(1 for k in g if k.endswith("_seg_name"))
     act = [len(g[f"seg_{i}_active"]) for i in range(nseg)]
-    m = c["model"]
     row = {
         "cell": cfg["cell"], "ds": cfg["ds"], "seed": cfg["seed"], "run": d.name[:9],
         "oracle": t["oracle"]["capacity"]["rmse"] * 100, "modes": sorted(t),
@@ -321,14 +377,11 @@ def _row(cfg: dict, d: Path) -> dict:
         "lambda_l0": float(s["lambda_l0_used"]), "l0_norm": s.get("l0_norm_constant"),
     }
     row["checks"] = {
-        "방향 게이트 전용": bool(m.get("direction_gate_only")) and m.get("drop_probe_from_regression") is True
-                       and m.get("probe_union_into_scen") is False,
-        "분류기 없음": float(c["loss"].get("lambda_scen", 0)) == 0 and row["modes"] == ["oracle"],
+        "옛 구조 설정 없음": _legacy_ok(c, s),
+        "oracle만 평가": row["modes"] == ["oracle"],
         "게이트 2개": nseg == 2,
         "L0 /2": str(s.get("l0_norm_constant")) in ("None", "null", "2"),
         "λ": abs(row["lambda_l0"] - cfg["lambda_l0"]) < 1e-12,
-        "공유·커널·배제 끔": not s.get("interaction_json") and s.get("kernel_features_pkl") == ""
-                       and s.get("combined_redundancy_json") == "",
         "새 데이터": str(c["data"]["seg_data_dir"]).replace("\\", "/").startswith(
             str(axis_dir(cfg["ds"]) / "seg").replace("\\", "/")),
         "희소화 끝난 뒤 선택": row["sel_epoch"] > row["ramp_epoch"],
@@ -391,7 +444,7 @@ def main() -> None:
     original = PARAMS_PATH.read_text(encoding="utf-8")
     dry = "--dry" in flags
     if ("extract" in stages or "train" in stages) and not dry:
-        assert not sweep._pipeline_running(), "다른 run_pipeline.py가 실행 중: 끝난 뒤 시작하세요(parameters.py 충돌)"
+        assert not _pipeline_running(), "다른 run_pipeline.py가 실행 중: 끝난 뒤 시작하세요(parameters.py 충돌)"
         print("[pre] [PASS] 다른 run_pipeline.py 없음")
     if "verify" in stages:
         verify()
@@ -418,7 +471,7 @@ def main() -> None:
             assert all(_ready(e["ds"]) for e in todo), "데이터 준비 안 된 데이터셋이 있음: `extract`를 먼저 실행하세요"
             print("[pre] [PASS] 데이터 추출 완료(extracted.json + seg 폴더)")
             todo_ds = [d for d in DATASETS if any(e["ds"] == d for e in todo)]
-            assert verify(), "사전 로직 검증 실패: verify.log 확인 후 다시 실행"
+            assert verify(), "코드 검증 실패: verify.log 확인 후 다시 실행"
             assert check(todo_ds), "새 데이터 점검 실패: check.json 확인 후 다시 실행"
             print(f"[pre] 점검 전부 통과 → 학습 {len(todo)}개 시작")
             try:

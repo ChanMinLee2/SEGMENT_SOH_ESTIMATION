@@ -115,29 +115,13 @@ def _plot_gate_probs(
     fig, axes = plt.subplots(1, n_plots, figsize=(5.5 * n_plots, 4.5), squeeze=False)
     axes = axes.flatten()
 
-    is_grouped = any(hasattr(gate, "group_index") for _, gate, _, _ in gates_info)
-
     for ax, (title, gate, threshold, color) in zip(axes, gates_info):
         prob = gate.gate_prob().detach().cpu().numpy()
         idx  = np.arange(len(prob))
         sorted_idx = np.argsort(prob)[::-1]
         sorted_prob = prob[sorted_idx]
 
-        if hasattr(gate, "group_index"):
-            # 그룹 계층 게이트 — 막대를 그룹별 색으로 칠해서 같은 그룹 멤버가 랭킹에서
-            # 뭉쳐 있는지(=그룹이 실제로 같이 움직인다) 한눈에 보이게 하고, 그룹 자체의
-            # 게이트 확률(멤버 오프셋 제외)을 점선으로 겹쳐 그린다.
-            group_idx = gate.group_index.detach().cpu().numpy()
-            sorted_groups = group_idx[sorted_idx]
-            cmap = plt.cm.tab20(np.linspace(0, 1, max(gate.n_groups, 1)))
-            bar_colors = cmap[sorted_groups % 20]
-            ax.bar(range(len(sorted_prob)), sorted_prob, color=bar_colors, alpha=0.85)
-            group_prob = gate.group_gate_prob().detach().cpu().numpy()
-            ax.plot(range(len(sorted_prob)), group_prob[sorted_groups],
-                    color="black", linestyle=":", linewidth=1.0, alpha=0.7,
-                    label=f"group_gate_prob ({gate.n_groups} groups)")
-        else:
-            ax.bar(range(len(sorted_prob)), sorted_prob, color=color, alpha=0.7)
+        ax.bar(range(len(sorted_prob)), sorted_prob, color=color, alpha=0.7)
 
         if threshold <= len(sorted_prob):
             cutoff = float(sorted_prob[threshold - 1]) if threshold > 0 else 1.0
@@ -156,10 +140,7 @@ def _plot_gate_probs(
             ax.text(rank, sorted_prob[rank] + 0.01, short,
                     rotation=90, fontsize=5, ha="center", va="bottom")
 
-    _suptitle = "Gate Probability by HI (sorted desc)"
-    if is_grouped:
-        _suptitle += "  [scen gates: grouped — bar color=synergy group, dotted=group_gate_prob]"
-    fig.suptitle(_suptitle, fontsize=13, fontweight="bold")
+    fig.suptitle("Gate Probability by HI (sorted desc)", fontsize=13, fontweight="bold")
     fig.tight_layout(rect=[0, 0, 1, 0.96])
     output_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(output_path, dpi=150, bbox_inches="tight")

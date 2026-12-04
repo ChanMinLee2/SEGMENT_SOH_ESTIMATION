@@ -17,40 +17,6 @@ import json
 from pathlib import Path
 
 from models.scr_model import SCRModel
-from utils.hi_schema import N_HI
-
-
-def _load_synergy_group_ids(
-    json_path: Path,
-    n_scenarios: int,
-    scenario_names: list[str],
-) -> dict[int, list[int]]:
-    """synergy.py의 seg_{s}_groups(HI 인덱스 묶음)를 GroupedHardConcreteGate용
-    group_ids({scenario_idx: [group_id per HI]})로 변환. 시너지 그룹 생성 시점과 지금 학습이
-    같은 SOH_EXCLUDE_STAT_LEAK 설정을 썼는지(=HI 개수가 N_HI와 일치하는지)를 검증한다 —
-    안 맞으면 인덱스가 다른 HI를 가리키게 되어 조용히 잘못된 그룹으로 학습될 수 있다."""
-    data = json.loads(json_path.read_text(encoding="utf-8"))
-    out: dict[int, list[int]] = {}
-    for s in range(n_scenarios):
-        key = f"seg_{s}_groups"
-        if key not in data:
-            print(f"[train] synergy-groups-json에 시나리오 {s}({scenario_names[s]}) 없음 "
-                  f"— 이 시나리오는 그룹 없이 개별 게이트로 학습")
-            continue
-        groups = data[key]
-        n_hi_json = sum(len(g) for g in groups)
-        if n_hi_json != N_HI:
-            raise ValueError(
-                f"synergy-groups-json 시나리오 {s}({scenario_names[s]})의 HI 개수({n_hi_json})가 "
-                f"현재 N_HI({N_HI})와 다릅니다 — SOH_EXCLUDE_STAT_LEAK 설정이 그룹 생성 시점과 "
-                f"다른 것으로 보입니다. 같은 설정으로 synergy.py를 다시 실행하세요."
-            )
-        group_ids = [-1] * N_HI
-        for g_idx, members in enumerate(groups):
-            for m in members:
-                group_ids[m] = g_idx
-        out[s] = group_ids
-    return out
 
 
 def _ranked_indices(gate) -> tuple[list[int], list[float]]:

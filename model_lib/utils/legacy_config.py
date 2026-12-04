@@ -34,6 +34,7 @@ _SUMMARY_KEYS = {
     "combined_redundancy_json": _FALSY,    # 결합 다중공선성 배제 마스크(R2에서 제거)
     "kernel_l0_scale": _ANY,               # 커널 게이트가 없으면 무관
     "kernel_scope": _ANY,
+    "synergy_groups_json": _FALSY,         # 시너지 그룹 게이트(R3에서 제거)
 }
 
 
@@ -56,7 +57,7 @@ def _bad(section: dict | None, rules: dict, where: str) -> list[str]:
 
 def _raise(bad: list[str], what: str) -> None:
     if bad:
-        raise LegacyRunError(f"시나리오/분류기/커널 레거시 {what}: " + "; ".join(bad)
+        raise LegacyRunError(f"시나리오/분류기/커널/시너지 레거시 {what}: " + "; ".join(bad)
                              + " — 이 설정은 현재 코드로 재현할 수 없습니다.")
 
 

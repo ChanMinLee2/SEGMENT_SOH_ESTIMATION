@@ -17,7 +17,7 @@ config.yaml에 분류기·시나리오 키가 noscen 의미와 다른 값으로 
   python 9_eval/test.py --run-dir legacy_results/experiments/phase1_lab/results/p1v2_runs/<v4_run>
 
 2026-10-02: --run-dir을 제외한 모든 CLI 인자를 제거했다(hi_correlation.py/
-interaction.py/synergy.py/train.py 정리와 동일 원칙) — checkpoint/
+interaction.py/train.py 정리와 동일 원칙) — checkpoint/
 interaction-json/rep-cells/data-dir/
 seg-data-dir/device 전부 parameters.py에서만 읽는다. --run-dir만 예외인 이유는
 다른 스텝의 --out-dir/--output-dir과 동일(평가 대상 run을 고르는 값이라 parameters.py
@@ -171,7 +171,7 @@ def _resolve_run_and_config(run_dir_arg: str) -> SimpleNamespace:
     check_summary(summary)   # 커널 등 지금 코드에 없는 산출물을 쓴 run이면 여기서 멈춘다
     # run 폴더 이름이 학습 후 바뀌면 summary에 박힌 절대경로가 깨진다 — 같은 파일명이
     # 이 run 폴더 안에 있으면 그쪽으로 고쳐 쓴다.
-    for key in ("interaction_json", "synergy_groups_json"):
+    for key in ("interaction_json",):
         v = summary.get(key)
         if v and not _resolve_summary_path(v).exists() and (run_dir / Path(v).name).exists():
             summary[key] = str(run_dir / Path(v).name)

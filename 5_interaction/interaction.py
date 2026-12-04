@@ -33,7 +33,7 @@ std_r_across_scenarios를 구해 셀간 분포의 95% CI를 보는 방식 — �
 2026-09-30: --out-dir를 제외한 모든 CLI 인자를 제거했다(hi_correlation.py
 2026-09-29 정리와 동일 원칙) — seg-axis/axis-config/data-dir/seg-data-dir/
 datasets/split-seed/shuffle-from/shuffle-seed 전부 parameters.py에서만
-읽는다(ACTIVE_*/FIXED_INTERACTION_*/FIXED_CANONICAL_*/FIXED_SHUFFLE_SEED/
+읽는다(ACTIVE_*/FIXED_INTERACTION_*/FIXED_CANONICAL_*/FIXED_DEFAULT_SEED/
 FIXED_INTERACTION_SHUFFLE_FROM). --out-dir만 예외인 이유: run_pipeline.py가
 여러 스텝(5~9)이 공유하는 실험 폴더(run_dir, 실행 시각 타임스탬프 포함)를
 계산해서 넘겨주는 값이라 parameters.py만으로는 복원할 수 없다. 실행은 그냥:
@@ -298,7 +298,7 @@ def main() -> None:
     min_segs_per_cell = P.FIXED_INTERACTION_MIN_SEGS_PER_CELL
     min_effect_size = P.FIXED_INTERACTION_MIN_EFFECT_SIZE
     shuffle_from = P.FIXED_INTERACTION_SHUFFLE_FROM
-    shuffle_seed = P.FIXED_SHUFFLE_SEED
+    shuffle_seed = P.FIXED_DEFAULT_SEED
     tag = P.FIXED_INTERACTION_TAG or f"{P.ACTIVE_P1_TAG}_interaction"
 
     # v4-ctrl 모드 — FIXED_INTERACTION_SHUFFLE_FROM이 설정된 경우만 타는 조기 종료

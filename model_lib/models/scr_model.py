@@ -19,7 +19,7 @@ import torch.nn as nn
 
 from utils.hi_schema import N_HI, spec_from_qfrac
 from models.cap_heads import build_cap_head
-from models.hard_concrete import HardConcreteGate, GroupedHardConcreteGate
+from models.hard_concrete import HardConcreteGate
 from utils.legacy_config import check_model_cfg
 
 # model_lib/models/scr_model.py → repo root (train_scr.py/test_scr.py의 PROJECT_ROOT와 동일 계산)
@@ -41,16 +41,10 @@ class SCRModel(nn.Module):
         scen_masks: Optional[torch.Tensor] = None,           # (n_scenarios, N_HI) bool
         model_cfg: Optional[dict] = None,  # regression_model 선택 등
         spec=None,   # ScenarioSpec | None  (None → qfrac default)
-        scen_group_ids: Optional[dict[int, list[int]]] = None,  # Phase 1: synergy.py
-            # 산출물 — {scenario_idx: [group_id per HI]}. 주어진 시나리오는 scen_gates가
-            # GroupedHardConcreteGate로, 없는 시나리오는 기존 HardConcreteGate로 만들어진다.
         shared_hi_mask: Optional[torch.Tensor] = None,  # Phase 1(v4): bool (N_HI,) —
             # interaction.py 산출물 기반. True인 HI는 시나리오 무관 단일
             # shared_gate로, False인 HI는 기존처럼 시나리오별 scen_gates로 라우팅한다.
             # None(기본)이면 완전히 비활성 — 기존과 100% 동일 동작(전부 scen_gates).
-            # scen_group_ids와 동시 사용 가능: shared_hi_mask가 있으면 scen_gate_width가
-            # specific 폭으로 좁아지고, scen_group_ids[s]도 그 좁은 폭(len(specific_idx))
-            # 기준 로컬 인덱스여야 한다.
         n_gate_groups: Optional[int] = None,  # 2026-10-10: 리팩토링 전 phase1_trainer_v2.py의
             # --warmstart-branch-epoch 커리큘럼을 복원 — scen_gates의 실제 게이트 뱅크
             # 크기를 n_scenarios 대신 이 값으로 줄이고, 모든 시나리오를 그 뱅크로
@@ -62,10 +56,7 @@ class SCRModel(nn.Module):
             #      시나리오 3개가 그 방향 게이트 하나를 공유, spec.charge_scenario_ids/
             #      discharge_scenario_ids 기준)
             # shared_hi_mask(v4, interaction.py)와 함께 쓸 수 있다 — 이 축소는 raw HI의
-            # "시나리오 전용(specific)" 몫에만 적용된다.
-            # scen_group_ids(시너지 그룹 계층 게이팅)와는 아직 동시 사용 불가
-            # (branch_scen_gates()가 일반 HardConcreteGate를 가정 — 현재 파이프라인은
-            # scen_group_ids를 애초에 안 씀). None(기본)이면 기존과 100% 동일.
+            # "시나리오 전용(specific)" 몫에만 적용된다. None(기본)이면 기존과 100% 동일.
     ):
         super().__init__()
         check_model_cfg(model_cfg)   # 옛 분류기 키: noscen 의미면 통과, 아니면 레거시 오류
@@ -83,7 +74,6 @@ class SCRModel(nn.Module):
         self.n_gate_groups = n_gate_groups
         if n_gate_groups is not None:
             assert n_gate_groups in (1, 2), f"n_gate_groups는 1 또는 2만 지원합니다(받은 값: {n_gate_groups})."
-            assert not scen_group_ids, "n_gate_groups(웜스타트)는 scen_group_ids(시너지 그룹)와 동시 사용 불가합니다."
             group_of = self._gate_group_assignment(n_gate_groups, spec)
             self.register_buffer("_gate_group_map",
                                   torch.tensor(group_of, dtype=torch.long), persistent=False)
@@ -107,7 +97,7 @@ class SCRModel(nn.Module):
             bad.append("웜스타트(n_gate_groups)와 함께 쓸 수 없음")
         if bad:
             raise ValueError("SCRModel(방향 게이트): " + "; ".join(bad))
-        self._build_scen_gates(scen_masks, scen_group_ids, shared_hi_mask, _scen_gate_bank_size)
+        self._build_scen_gates(scen_masks, shared_hi_mask, _scen_gate_bank_size)
 
         # Capacity head — input: scen_x (N_HI) || direction (1)
         # || cap_init (1) [|| q_ref (1)]. model_cfg["regression_model"]에 따라
@@ -133,7 +123,7 @@ class SCRModel(nn.Module):
             self.register_buffer("hl_centers", (edges[:-1] + edges[1:]) / 2, persistent=False)
 
     def _build_scen_gates(
-        self, scen_masks: Optional[torch.Tensor], scen_group_ids: Optional[dict[int, list[int]]],
+        self, scen_masks: Optional[torch.Tensor],
         shared_hi_mask: Optional[torch.Tensor], gate_bank_size: int,
     ) -> None:
         """Stage B — per-scenario gates (n_scenarios × N_HI), 단 shared_hi_mask가 있으면
@@ -152,12 +142,9 @@ class SCRModel(nn.Module):
             scen_gate_width = N_HI
 
         if scen_masks is None:
-            scen_group_ids = scen_group_ids or {}
             self.scen_gates = nn.ModuleList([
-                GroupedHardConcreteGate(scen_gate_width, scen_group_ids[s]) if s in scen_group_ids
-                    else HardConcreteGate(scen_gate_width)
-                    for s in range(gate_bank_size)
-                ])
+                HardConcreteGate(scen_gate_width) for s in range(gate_bank_size)
+            ])
             self._fixed_scen = False
         else:
             self.register_buffer("_scen_masks_buf", scen_masks.float())
@@ -174,7 +161,7 @@ class SCRModel(nn.Module):
         """시나리오별 게이트 컬렉션(scen_gates) 공통 라우팅 로직.
         각 세그먼트를 자기 시나리오(scen_idx)에 해당하는 gates[s]로만 통과시킨다.
         x: (B, width) — width는 게이트 폭(raw HI면 N_HI, 공유 게이트가 있으면 specific 폭).
-        gates: nn.ModuleList(독립 HardConcreteGate/GroupedHardConcreteGate).
+        gates: nn.ModuleList(독립 HardConcreteGate).
         Returns (masked_x, z): 둘 다 x와 같은 shape."""
         masked = torch.zeros_like(x)
         z_out  = torch.zeros_like(x)

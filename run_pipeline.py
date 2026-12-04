@@ -30,18 +30,18 @@ LFP SOH Prediction 전체 파이프라인 실행기.
 파이프라인에서 완전히 제거했다 — train.py가 게이트+cap_head를
 전부 포함한 단일 통합 모델을 한 번에 학습한다.
 
-2026-09-18: synergy.py/interaction.py(상호작용 검정→시너지 그룹)를 학습 앞단 스텝으로
-신규 편입 — 파이프라인 밖에서 손으로 순서대로 돌려야 했던 산출물 체인을 한 번에 같은
+2026-09-18: interaction.py(상호작용 검정)를 학습 앞단 스텝으로 신규 편입 — 파이프라인 밖에서 손으로 순서대로 돌려야 했던 산출물 체인을 한 번에 같은
 axis-config/data-dir/split-seed로 연결한다.
 
 2026-12-04 R2: Step 7(커널 HI 피처 생성)과 결합 다중공선성 배제를 제거했다. 스텝 번호는
 폴더 번호와 맞추려고 그대로 두며(7은 비어 있음), 폴더 번호 재정렬은 따로 한다.
+2026-12-04 R3: Step 6(HI 시너지 그룹 구성)과 시너지 다중공선성 판정을 제거했다(6도 비어 있음).
 
 2026-09-24: `5_model/`(코드 없이 과거 run 아카이브만 남아있던 폴더)을
 `legacy_results/`로 이름 변경하면서 생긴 번호 공백을 없애려고, HI 세그먼트
 시각화(`hi_segment_viz.py`)를 HI 상관 분석과 같은 Step 4로 합치고(둘 다
-`4_hi_analysis/` 소속 — 이제 스텝 하나에 스크립트 두 개), 그 뒤 상호작용 검정→시너지
-그룹→(커널 HI)→학습→평가를 Step 5~9로 한 칸씩 당겼다(구 6~10 → 신 5~9). 폴더 이름도
+`4_hi_analysis/` 소속 — 이제 스텝 하나에 스크립트 두 개), 그 뒤 상호작용 검정→(시너지
+그룹→커널 HI)→학습→평가를 Step 5~9로 한 칸씩 당겼다(구 6~10 → 신 5~9). 폴더 이름도
 `5_interaction/`~`9_eval/`로 동시에 개명해 "폴더 번호 = 스텝 번호" 원칙을 유지한다.
 
 사용(실험값을 바꾸려면 parameters.py를 먼저 수정):
@@ -107,11 +107,10 @@ STEPS = [
     # 엔트리 하나로 추출+상관분석+전체 플롯을 한 프로세스 안에서 전부 처리한다.
     (4, "HI 상관 분석",            "4_hi_analysis/hi_correlation.py",  [],                   False),
     (5, "HI-시나리오 상호작용 검정", "5_interaction/interaction.py", [], False),
-    (6, "HI 시너지 그룹 구성",     "6_synergy/synergy.py",        [], False),
     (8, "SCR Phase 1 학습(v4)",    "8_train/train.py",     [], False),
     (9, "Phase 1 평가",           "9_eval/test.py", [], False),
 ]
-N_STEPS = max(s[0] for s in STEPS)  # 번호에 빈 칸(7)이 있어 len(STEPS)가 아니라 최대 번호
+N_STEPS = max(s[0] for s in STEPS)  # 번호에 빈 칸(6, 7)이 있어 len(STEPS)가 아니라 최대 번호
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -158,10 +157,6 @@ def _resolve_interaction_path(
     if interaction_out.exists():
         return str(interaction_out)
     return default_json
-
-
-def _synergy_out_path(run_dir: Path, tag: str) -> Path:
-    return run_dir / f"synergy_groups_{tag}.json"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -247,8 +242,6 @@ def main():
     workers = min(P.ACTIVE_WORKERS, os.cpu_count() or 1)
     force_extract = P.ACTIVE_FORCE_EXTRACT
     interaction_json = P.ACTIVE_INTERACTION_JSON
-    max_group_size = P.ACTIVE_MAX_GROUP_SIZE
-    synergy_redundancy_threshold = P.ACTIVE_SYNERGY_REDUNDANCY_THRESHOLD
     hi_cost_weighted_l0 = P.ACTIVE_HI_COST_WEIGHTED_L0
     n_hi = P.ACTIVE_N_HI
     p1_tag = P.ACTIVE_P1_TAG
@@ -274,17 +267,15 @@ def main():
     _seed = seed if seed is not None else P.FIXED_DEFAULT_SEED
     run_ts = datetime.now().strftime("%m%d_%H%M")
     run_dir = _run_dir_for(run_ts, p1_tag, _seed)
-    if any(s[0] in (5, 6, 8, 9) for s in selected):
+    if any(s[0] in (5, 8, 9) for s in selected):
         run_dir.mkdir(parents=True, exist_ok=True)
 
-    # 상호작용/시너지 태그 — 전부 p1_tag에서 자동 파생(FIXED_INTERACTION_TAG 등이
-    # None이므로 항상 이 경로). 실제 파일 경로는 100% 이 태그 + run_dir로 결정되므로,
-    # Step 5~6을 이번에 안 돌려도 이전에 같은 p1-tag+seed로 만들어둔 결과물이 run_dir에
+    # 상호작용 태그 — p1_tag에서 자동 파생(FIXED_INTERACTION_TAG가
+    # None이면 항상 이 경로). 실제 파일 경로는 100% 이 태그 + run_dir로 결정되므로,
+    # Step 5를 이번에 안 돌려도 이전에 같은 p1-tag+seed로 만들어둔 결과물이 run_dir에
     # 있으면 Step 8가 그대로 찾아 쓴다.
     interaction_tag = P.FIXED_INTERACTION_TAG or f"{p1_tag}_interaction"
-    synergy_tag = P.FIXED_SYNERGY_TAG or f"{p1_tag}_groups"
     interaction_out = _interaction_out_path(run_dir, interaction_tag)
-    synergy_out = _synergy_out_path(run_dir, synergy_tag)
 
     # 미리보기용 1회 해석(아래 print 요약에만 씀) — 실제로 Step 8에 전달되는 값은 Step 8
     # 블록에서 다시 해석한다(Step 5를 같은 실행에서 막 돌려 파일이 생긴 경우를 반영하기 위함).
@@ -297,13 +288,10 @@ def main():
     print("="*60)
     print(f"  스텝 범위   : {args.from_step} → {to_step}")
     print(f"  병렬 워커   : {workers}  (데이터 스텝 전용)")
-    if any(s[0] in (5, 6, 8, 9) for s in selected):
+    if any(s[0] in (5, 8, 9) for s in selected):
         print(f"  실험 폴더   : {run_dir}")
     if any(s[0] == 5 for s in selected):
         print(f"  interaction-tag: {interaction_tag}  (Step 5 출력 -> {interaction_out.name})")
-    if any(s[0] == 6 for s in selected):
-        print(f"  synergy-tag : {synergy_tag}  (Step 6 출력 -> {synergy_out.name})")
-        print(f"  max-group-size: {max_group_size}  (Step 6)")
     if any(s[0] == 8 for s in selected):
         print(f"  Phase1 설정 : parameters.py: P1_MODEL_CONFIG  (Step 8, train.py)")
         print(f"  Phase1 tag  : {p1_tag}")
@@ -350,21 +338,13 @@ def main():
         if num == 5:
             step_extra += ["--out-dir", str(run_dir)]
 
-        # ── Step 6(HI 시너지 그룹 구성, synergy.py) 전용 — 2026-10-01부로 --out-dir만
-        #    남고 나머지(seg-axis/axis-config/split-seed/max-group-size/
-        #    redundancy-threshold/min-partial-corr/prefilter-top-m/global-dedup/
-        #    tag/data-dir/seg-data-dir)는 전부 synergy.py 자신이 parameters.py에서
-        #    직접 읽는다(interaction.py 2026-09-30 정리와 동일 원칙) ──────────────
-        if num == 6:
-            step_extra += ["--out-dir", str(run_dir)]
-
         # ── Step 8(SCR Phase 1 학습, train.py) 전용 — 2026-10-02부로 --output-dir만
         #    남고 나머지(seg-axis/axis-config/data-dir/seg-data-dir/charge-m/
         #    discharge-m/scen-k/seed/split-seed/train-cycle-frac/beta-min/device/
         #    max-epochs/patience/batch-size/tag/lambda-l0-override/
         #    l0-warmup-epochs-override/l0-norm-constant/hi-cost-weighted-l0/
         #    val-rmse-epsilon/interaction-json)는 전부 train.py 자신이 parameters.py에서
-        #    직접 읽는다(synergy.py 정리와 동일 원칙) — interaction-json은 train.py가
+        #    직접 읽는다(interaction.py 정리와 동일 원칙) — interaction-json은 train.py가
         #    3단 우선순위 패턴으로 같은 --output-dir 안에서 직접 찾는다 ──────
         if num == 8:
             step_extra += ["--output-dir", str(run_dir)]
@@ -408,19 +388,19 @@ def main():
                 print("\n  [경고] Phase 1 run 디렉터리를 찾을 수 없습니다. "
                       "--run-dir을 직접 지정하려면 9_eval/test.py를 따로 실행하세요.")
 
-        # v0~v4 체크포인트 계보는 N_HI를 상호작용 검정(5)/시너지 그룹(6)/
+        # v0~v4 체크포인트 계보는 N_HI를 상호작용 검정(5)/
         # 학습(8)/평가(9) 전부 동일하게 맞춰야 한다(전부 build_datasets를 거쳐 N_HI가
         # 이 값에 따라 갈리는 스크립트들). run_step()의 env = os.environ.copy()가 호출
         # 셸의 기존 환경변수를 그대로 물려받으므로, 매번 두 값을 명시적으로 "0"/"1"로
         # 못박아 호출 셸 상태와 무관하게 만든다(2026-09-20 버그 수정 — 예전엔 "필요할
         # 때만 추가"라 호출 셸에 이미 SOH_EXCLUDE_STAT_LEAK=1이 켜져 있으면 --n-hi 66을
         # 줘도 못 지워서 조용히 무시됐음).
-        # 2026-09-27: Step 5~6의 --model-config(프리셋 yaml) 요구사항 폐기 — interaction.py/
-        # synergy.py 전부 train.py와 동일하게 parameters.py: P1_MODEL_CONFIG를
+        # 2026-09-27: Step 5의 --model-config(프리셋 yaml) 요구사항 폐기 — interaction.py도
+        # train.py와 동일하게 parameters.py: P1_MODEL_CONFIG를
         # 직접 참조하도록 바뀌어서, 파이프라인 전 스텝이 yaml을 아예 거치지 않는다
         # (단일 소스 원칙 완성).
         _extra_env = None
-        if num in (5, 6, 8, 9):
+        if num in (5, 8, 9):
             _exclude_stat_leak, _exclude_dqdv_leak = P.N_HI_TO_ENV[n_hi]
             _extra_env = {
                 "SOH_EXCLUDE_STAT_LEAK": _exclude_stat_leak,

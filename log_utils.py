@@ -2,8 +2,8 @@
 log_utils.py
 
 docs/phase1_lab/RESULTS_LOG.md에 실험 기록을 자동으로 append하는 공용 유틸.
-6_synergy/synergy.py가
-각자 실행 끝에 append_log_entry()를 호출해 로그를 남긴다 — 사람이 수동으로
+(옛 6_synergy/7_kernel이 쓰던 유틸 — 둘 다 2026-12-04에 제거돼 지금은 호출자 없음)
+각 스텝이 실행 끝에 append_log_entry()를 호출해 로그를 남기는 용도 — 사람이 수동으로
 복사-붙여넣기 할 필요 없음(기존에 만든 RESULTS_LOG.md 템플릿과 동일한 형식으로
 append만 함, 기존 내용은 절대 덮어쓰지 않음).
 

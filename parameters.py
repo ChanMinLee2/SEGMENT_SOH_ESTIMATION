@@ -22,7 +22,7 @@ from common.scenario.q_frac_ref import calib_path_tag, n2_path_tag, offset_path_
 # ── 스텝 범위 ────────────────────────────────────────────────────────────
 ACTIVE_FROM_STEP = 5                    # 파이프라인 시작 스텝 번호(1~9) — Step 4 데이터는
                                          # 이미 추출돼 있어(ACTIVE_DATA_DIR/ACTIVE_SEG_DATA_DIR
-                                         # 경로 존재 확인) 5부터 시작, interaction/synergy는
+                                         # 경로 존재 확인) 5부터 시작, interaction은
                                          # 중복이더라도 이번 run_dir에 새로 생성
 
 # ── 실행 환경 ────────────────────────────────────────────────────────────
@@ -32,10 +32,8 @@ ACTIVE_DATASET = "all"                  # Step 1~2 대상: mit|hust|tju|calce|al
 FIXED_DATASET_GROUP = "lfp"             # Step 4 데이터셋 그룹: lfp|ncm|all
 FIXED_CANONICAL_DATASETS = ["MIT", "HUST"]  # Step 5~9에서 실제 로드할 데이터셋 목록
 
-# ── 상호작용/시너지 파이프라인 설정(Step 5~6 산출물, Step 8~9가 소비) ───────
+# ── 상호작용 파이프라인 설정(Step 5 산출물, Step 8~9가 소비) ───────
 ACTIVE_INTERACTION_JSON = ""            # interaction.py 산출물 경로. ""=공유 게이트 안 씀(2026-12-04 기본, 방향별 게이트만). None=자동탐색
-ACTIVE_MAX_GROUP_SIZE = 4               # 시너지 그룹 최대 크기(HI 개수)
-ACTIVE_SYNERGY_REDUNDANCY_THRESHOLD = 0.9  # 다중공선성 판정 상관계수 임계값(0~1)
 
 # ── 학습(Step 8) ─────────────────────────────────────────────────────────
 ACTIVE_MAX_EPOCHS = None                # 최대 학습 에폭. None=yaml 기본값(500)
@@ -144,7 +142,7 @@ def _qfref_axis_tag(axis_cfg: dict) -> str:
 # 경로. 하드코딩 문자열이 아니라 위 ACTIVE_AXIS_CONFIG 자체에서 계산 — 축을 바꿀 때마다
 # 손으로 태그를 다시 조립할 필요 없음(ACTIVE_AXIS_CONFIG가 캐노니컬 조합이면 자동으로
 # FIXED_CANONICAL_DATA_DIR/FIXED_CANONICAL_SEG_DATA_DIR과 동일한 경로가 나옴).
-# Step 5~9(interaction/synergy/train/test) 전부 이 값을 공통으로 읽어서 같은
+# Step 5~9(interaction/train/test) 전부 이 값을 공통으로 읽어서 같은
 # 데이터를 보도록 맞춰져 있음(2026-10-10).
 _ACTIVE_AXIS_DIR = DATA_4_HI_ROOT / "q_frac_ref" / _qfref_axis_tag(ACTIVE_AXIS_CONFIG)
 ACTIVE_DATA_DIR = str(_ACTIVE_AXIS_DIR / "cycle").replace("\\", "/")
@@ -188,15 +186,6 @@ FIXED_INTERACTION_MIN_EFFECT_SIZE = 0.2 # 시나리오 간 유의성 판정 문�
 FIXED_INTERACTION_SHUFFLE_FROM = None   # v-ctrl 무작위 대조군 전용 참조 경로.
                                          # None=일반 통계검정 모드(정식 레시피)
 
-# ── Step 6(HI 시너지 그룹 구성) ──────────────────────────────────────────
-FIXED_MIN_PARTIAL_CORR = 0.02           # 그룹 구성 시 최소 편상관계수 문턱
-FIXED_PREFILTER_TOP_M = 15              # 그룹 후보 사전 필터링 시 상위 M개
-FIXED_SHUFFLE_SEED = FIXED_DEFAULT_SEED # v-ctrl 무작위 대조군 전용 시드
-FIXED_SYNERGY_TAG = None                # 산출물 태그. None=ACTIVE_P1_TAG에서 자동 파생
-FIXED_SYNERGY_SHUFFLE_FROM = None       # v-ctrl 무작위 대조군 전용 참조 경로.
-                                         # None=일반 그리디 알고리즘 모드(정식 레시피)
-FIXED_SYNERGY_PLOT_MIN_EDGE_CORR = 0.5  # 그룹 구조 시각화에 그릴 간선의 최소 |상관계수|
-
 # ── Step 8(SCR Phase 1 학습) ─────────────────────────────────────────────
 FIXED_TRAIN_CYCLE_FRAC = None           # 학습에 쓸 사이클 비율(0~1). None=1.0(전체)
 FIXED_BETA_MIN = None                   # L0 게이트 온도(temperature) 최소값.
@@ -239,7 +228,7 @@ FIXED_STEP4_DIAG_MAXDEV_THRESH = {"discharge": 0.40, "charge": 0.25}  # 최대�
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# Step 5~9(interaction.py/synergy.py/train.py) 공통 모델/학습 설정
+# Step 5~9(interaction.py/train.py) 공통 모델/학습 설정
 # ═══════════════════════════════════════════════════════════════════════════
 # scenario.axis/axis_config·data.data_dir/seg_data_dir은 위 FIXED_SEG_AXIS/
 # ACTIVE_AXIS_CONFIG/FIXED_CANONICAL_DATA_DIR/SEG_DATA_DIR을 그대로 참조한다

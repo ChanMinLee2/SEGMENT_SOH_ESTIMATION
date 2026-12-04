@@ -76,8 +76,7 @@ RESULTS_DIR = PROJECT_ROOT / "model_lib" / "results" / "p1v2_runs"
 
 def _parse_args() -> argparse.Namespace:
     # 2026-10-02: --output-dir 하나만 남기고 전부 제거 — 나머지는 이미 parameters.py가
-    # 단일 소스인 값의 CLI 통로였을 뿐이다(hi_correlation.py/interaction.py/synergy.py
-    # 정리와 동일 원칙).
+    # 단일 소스인 값의 CLI 통로였을 뿐이다(hi_correlation.py/interaction.py 정리와 동일 원칙).
     p = argparse.ArgumentParser(description="Phase1 v2 — 체크포인트 기준 변경 + temperature annealing")
     p.add_argument("--output-dir", default=None, dest="output_dir",
                    help="run 산출물(gates/checkpoints/logs/config.yaml 등)을 저장할 폴더를 "
@@ -489,7 +488,6 @@ def t5_define_output_paths(params: SimpleNamespace, data: SimpleNamespace, hyper
         "beta_min": params.beta_min, "l0_fully_ramped_epoch": hyperparams.l0_fully_ramped_ep,
         "output_dir": str(output_dir),
         "n_hi": N_HI, "exclude_stat_leak": EXCLUDE_STAT_LEAK, "exclude_dqdv_leak": EXCLUDE_DQDV_LEAK,
-        "synergy_groups_json": None,  # v0~v2 하위호환용 고정 필드(아래 최종 write와 동일)
         "interaction_json": data.interaction_json,
         "l0_norm_constant": params.l0_norm_constant,
         "hi_cost_weighted_l0": params.hi_cost_weighted_l0,
@@ -723,9 +721,6 @@ def t7_save_results(params: SimpleNamespace, data: SimpleNamespace, hyperparams:
         "beta_min": params.beta_min, "l0_fully_ramped_epoch": hyperparams.l0_fully_ramped_ep,
         "output_dir": str(output_dir),
         "n_hi": N_HI, "exclude_stat_leak": EXCLUDE_STAT_LEAK, "exclude_dqdv_leak": EXCLUDE_DQDV_LEAK,
-        "synergy_groups_json": None,  # v0~v2 그룹 게이트 스키마 하위호환용 고정 필드
-            # (과거 run과 같은 스키마 유지) — v4는 interaction_json(shared_gate)으로 대체돼 이 트레이너
-            # 자체는 더 이상 만들지 않는다(2026-09-24 로직 제거).
         "interaction_json": data.interaction_json,
         "l0_norm_constant": params.l0_norm_constant,
         "hi_cost_weighted_l0": params.hi_cost_weighted_l0,

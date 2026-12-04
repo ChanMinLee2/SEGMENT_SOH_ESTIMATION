@@ -9,7 +9,7 @@
 이므로, 이 스크립트는 최종 선택 체크포인트(checkpoints/best_by_saturation.pt)의 log_alpha를
 직접 읽어 판정한다(재학습 없음, torch 필요).
 
-회귀 입력(방향 s) = S_s  (S=방향 게이트, 공유 HI는 shared_gate).
+회귀 입력(방향 s) = S_s  (S=방향 게이트).
 게이트 판정 결과를 gates/regression_effective_HIs.json과 대조하고, 안 맞으면 경고하고 effective
 json을 정답으로 쓴다(게이트는 열렸는데 회귀 입력에 없는 칸은 "막힘"으로 표시).
 
@@ -18,7 +18,7 @@ json을 정답으로 쓴다(게이트는 열렸는데 회귀 입력에 없는 �
   hi_selection_split.json      — 위 판정 원자료(HI 이름 목록)
 
 행 순서는 run과 무관하게 고정(범주 stat/diff/lfp/morph 안에서 HI 인덱스 순) — run끼리
-같은 줄을 바로 비교할 수 있다. 게이트를 공유하는 HI(HI_sh)는 이름 뒤에 †.
+같은 줄을 바로 비교할 수 있다.
 
 사용 예:
   python 9_eval/plot_hi_selection_split.py --run-dir model_lib/results/p1v2_runs/<run>
@@ -80,23 +80,7 @@ def _load(run_dir: Path) -> dict:
     ck = torch.load(run_dir / "checkpoints" / "best_by_saturation.pt", map_location="cpu")
     sd = ck["model_state"]
     is_open = lambda t: (t > OPEN_LOGIT).tolist()
-    shared = set()
-    S = []
-    for s in range(n_s):
-        if "shared_gate.log_alpha" in sd:
-            row = [False] * n_hi
-            sh = sd["_shared_idx"].tolist()
-            sp = sd["_specific_idx"].tolist()
-            shared = set(sh)
-            for i, v in zip(sh, is_open(sd["shared_gate.log_alpha"])):
-                row[i] = v
-            if sp:
-                g = min(s, sum(1 for k in sd if k.startswith("scen_gates.") and k.endswith("log_alpha")) - 1)
-                for i, v in zip(sp, is_open(sd[f"scen_gates.{g}.log_alpha"])):
-                    row[i] = v
-            S.append(row)
-        else:
-            S.append(is_open(sd[f"scen_gates.{s}.log_alpha"]))
+    S = [is_open(sd[f"scen_gates.{s}.log_alpha"]) for s in range(n_s)]
 
     truth = None
     if eff is not None:
@@ -106,7 +90,7 @@ def _load(run_dir: Path) -> dict:
         print("[plot] 경고: 게이트 판정 결과가 regression_effective_HIs.json과 일치하지 않음 — "
               "effective json을 회귀 입력의 정답으로 사용")
     return dict(names=names, seg_names=seg_names, n_s=n_s, n_hi=n_hi, S=S, match=match, truth=truth,
-                shared=shared, run=run_dir.name, sel_epoch=ck.get("epoch"))
+                run=run_dir.name, sel_epoch=ck.get("epoch"))
 
 
 def _row_order(names: list[str]) -> list[int]:
@@ -149,7 +133,7 @@ def main() -> None:
             reg_state[i][s] = "open" if used else ("excl" if s_raw else "off")
 
     def label(i):
-        return names[i] + (" †" if i in D["shared"] else "")
+        return names[i]
 
     def draw(ax, states, cols, title):
         n_c = len(cols)
@@ -190,7 +174,7 @@ def main() -> None:
     keys = ["open"] + (["excl"] if has_excl else []) + ["off"]
     fig.legend(handles=[Patch(facecolor=STATE[k][0], edgecolor="#999", label=STATE[k][1]) for k in keys],
                loc="upper center", ncol=3, fontsize=7, bbox_to_anchor=(0.5, 1.02), frameon=False)
-    fig.suptitle(f"회귀 선택 · {D['run']} · † 공유 게이트",
+    fig.suptitle(f"회귀 선택 · {D['run']}",
                  fontsize=8, y=1.05)
     fig.savefig(out_dir / "hi_selection_regression.png", dpi=150, bbox_inches="tight")
     plt.close(fig)
@@ -202,7 +186,6 @@ def main() -> None:
                        for s in range(n_s)},
         "regression_excluded": {D["seg_names"][s]: [names[i] for i in range(n_hi) if reg_state[i][s] == "excl"]
                                 for s in range(n_s)},
-        "shared_hi": sorted(names[i] for i in D["shared"]),
     }
     (out_dir / "hi_selection_split.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"[plot] 저장: {out_dir / 'hi_selection_regression.png'} "

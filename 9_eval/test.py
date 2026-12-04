@@ -1,38 +1,27 @@
 """
 9_eval/test.py
 
-train.py(v4, shared_gate)가 저장한 체크포인트(checkpoints/best_by_saturation.pt)를
-test split에서 평가하고, 대표 셀의 용량곡선 비교 플랏을 그린다. run_dir/config.yaml(트레이너가
-저장한 완전히 해석된 cfg)과 run_dir/p1v2_summary.json(interaction_json 등 경로)을 자동으로
-읽는다 — interaction_json은 p1v2_summary.json에 기록되지만, 값이 없거나 산출물을 옮긴 경우엔
---interaction-json으로 다시 지정한다.
+train.py가 저장한 체크포인트(checkpoints/best_by_saturation.pt)를 test split에서 평가하고,
+대표 셀의 용량곡선 비교 플랏을 그린다. run_dir/config.yaml(트레이너가 저장한 완전히 해석된
+cfg)과 run_dir/p1v2_summary.json을 자동으로 읽는다.
 
 평가는 정답 방향으로 라우팅하는 oracle 하나다(분류기는 2026-12-04 R1에서 제거). 옛 run의
 config.yaml에 분류기·시나리오 키가 noscen 의미와 다른 값으로 남아 있거나, p1v2_summary.json에
-커널 HI·결합 다중공선성 산출물(2026-12-04 R2에서 제거)이 기록돼 있으면 데이터를 읽기 전에
-레거시 오류로 멈춘다(utils/legacy_config.py).
+커널 HI·결합 다중공선성·시너지 그룹·공유 게이트 산출물(2026-12-04 R2~R4에서 제거)이 기록돼
+있으면 데이터를 읽기 전에 레거시 오류로 멈춘다(utils/legacy_config.py).
 
 사용 예(--run-dir은 2026-09-23 재배치 이전의 기존 run 경로도 그대로 쓸 수 있다 — results/
 자체는 안 옮겼음):
-  python 9_eval/test.py --run-dir legacy_results/experiments/phase1_lab/results/p1v2_runs/<v4_run>
+  python 9_eval/test.py --run-dir legacy_results/experiments/phase1_lab/results/p1v2_runs/<run>
 
-2026-10-02: --run-dir을 제외한 모든 CLI 인자를 제거했다(hi_correlation.py/
-interaction.py/train.py 정리와 동일 원칙) — checkpoint/
-interaction-json/rep-cells/data-dir/
-seg-data-dir/device 전부 parameters.py에서만 읽는다. --run-dir만 예외인 이유는
-다른 스텝의 --out-dir/--output-dir과 동일(평가 대상 run을 고르는 값이라 parameters.py
+2026-10-02: --run-dir을 제외한 모든 CLI 인자를 제거했다(train.py 정리와 동일 원칙) —
+checkpoint/rep-cells/device 전부 parameters.py에서만 읽는다. --run-dir만 예외인 이유는
+다른 스텝의 --output-dir과 동일(평가 대상 run을 고르는 값이라 parameters.py
 단일 소스로 복원 불가 — run_pipeline.py가 직전 Step 8 run 또는 최신 run을 찾아 넘겨줌).
-
-train.py와 달리 interaction-json은
-run_pipeline.py의 3단 우선순위(자동탐색/legacy fallback)를 이식할 필요가 없다 —
-이 값들은 train.py가 실행 시점에 `<run-dir>/p1v2_summary.json`에 이미 정확히
-기록해두므로, parameters.py: ACTIVE_*가 명시돼 있으면 그걸 최우선으로 쓰고
-없으면 그 run 자신의 summary.json 기록을 그대로 읽으면 된다(기존 로직 그대로,
-CLI 경유만 없앴을 뿐).
 
 같은 라운드에 main()도 단일 책임 원칙에 따라 서브함수로 분리했다(동작 변화 없는
 순수 구조 정리) — _resolve_run_and_config(run_dir/device/config.yaml/summary.json)
--> _load_checkpoint -> _build_dataset(spec/데이터셋) -> _build_shared_mask(interaction.py 기반 shared_hi_mask) ->
+-> _load_checkpoint -> _build_dataset(spec/데이터셋) ->
 _build_and_load_model -> _run_evaluation(oracle 평가 + 플롯 전부) ->
 _export_for_visualize(기존 함수 재사용). train.py의 t1~t7과 동일 원칙이지만, 이
 파일은 원래부터 `_resolve_device`/`_pick_rep_cells`/`_plot_*` 등을 전부 밑줄
@@ -123,26 +112,6 @@ def _parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
-def _resolve_summary_path(v):
-    """p1v2_summary.json에는 트레이너 실행 당시 cwd 기준 상대경로가 그대로 남아있을 수
-    있어(예: "legacy_results/experiments/.../hi_scenario_interaction_k25_full_N2.json"), 이 스크립트를 다른 cwd에서
-    실행해도 항상 찾도록 PROJECT_ROOT 기준으로 고정한다."""
-    if not v:
-        return None
-    path = Path(v)
-    resolved = path if path.is_absolute() else PROJECT_ROOT / path
-    if resolved.exists():
-        return resolved
-    # results/ 정리(v3/v4 입력만 남기고 나머지는 results/outputs/로 이동, 260827
-    # 세션) 이전에 학습된 run은 summary.json에 옛 경로가 그대로 박혀있다 — 파일명만
-    # 살아있는 outputs/ 하위에서 한 번 더 찾는다.
-    fallback = resolved.parent / "outputs" / resolved.name
-    if fallback.exists():
-        print(f"[test_p1] {resolved} 없음 — {fallback}에서 발견(results/ 정리 이전 경로)")
-        return fallback
-    return resolved
-
-
 def _resolve_run_and_config(run_dir_arg: str) -> SimpleNamespace:
     """평가 대상 run_dir를 확정하고, 그 run이 학습 당시 저장해둔 config.yaml/
     p1v2_summary.json을 로드한다(data-dir/seg-data-dir 오버라이드 적용 포함)."""
@@ -168,14 +137,7 @@ def _resolve_run_and_config(run_dir_arg: str) -> SimpleNamespace:
 
     summary_path = run_dir / "p1v2_summary.json"
     summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.exists() else {}
-    check_summary(summary)   # 커널 등 지금 코드에 없는 산출물을 쓴 run이면 여기서 멈춘다
-    # run 폴더 이름이 학습 후 바뀌면 summary에 박힌 절대경로가 깨진다 — 같은 파일명이
-    # 이 run 폴더 안에 있으면 그쪽으로 고쳐 쓴다.
-    for key in ("interaction_json",):
-        v = summary.get(key)
-        if v and not _resolve_summary_path(v).exists() and (run_dir / Path(v).name).exists():
-            summary[key] = str(run_dir / Path(v).name)
-            print(f"[test_p1] {key}: summary 경로 없음 — run 폴더의 {Path(v).name} 사용")
+    check_summary(summary)   # 커널·공유 게이트 등 지금 코드에 없는 산출물을 쓴 run이면 여기서 멈춘다
 
     return SimpleNamespace(device=device, run_dir=run_dir, cfg=cfg, summary=summary)
 
@@ -204,31 +166,7 @@ def _build_dataset(cfg: dict) -> SimpleNamespace:
     return SimpleNamespace(spec=spec, train_ds=train_ds, val_ds=val_ds, test_ds=test_ds, norm=norm)
 
 
-def _build_shared_mask(spec, summary: dict) -> torch.Tensor | None:
-    """interaction.py 산출물(parameters.py 명시값 우선, 없으면 이 run의 p1v2_summary.json
-    기록)을 resolve해 shared_hi_mask 텐서를 만든다. 둘 다 없으면 None(= shared_gate 미사용)."""
-    interaction_json = P.ACTIVE_INTERACTION_JSON or (
-        str(_resolve_summary_path(summary.get("interaction_json"))) if summary.get("interaction_json") else None
-    )
-    if not interaction_json:
-        return None
-    interaction_data = json.loads(Path(interaction_json).read_text(encoding="utf-8"))
-    ref_seg_name = spec.scenario_names[0]
-    ref_cols = get_hi_cols_for_seg(ref_seg_name)
-    suffix = f"_{ref_seg_name}"
-    concepts_in_order = [c[: -len(suffix)] if c.endswith(suffix) else c for c in ref_cols]
-    per_hi = interaction_data["per_hi"]
-    shared_hi_mask = torch.tensor(
-        [not per_hi.get(c, {"significant": False})["significant"] for c in concepts_in_order],
-        dtype=torch.bool,
-    )
-    n_shared = int(shared_hi_mask.sum().item())
-    print(f"[test_p1] interaction-json 적용: {interaction_json} "
-          f"({n_shared}/{len(shared_hi_mask)}개 HI -> shared_gate)")
-    return shared_hi_mask
-
-
-def _build_and_load_model(cfg: dict, data: SimpleNamespace, shared_hi_mask,
+def _build_and_load_model(cfg: dict, data: SimpleNamespace,
                            device: torch.device, ckpt: dict) -> SCRModel:
     """SCRModel을 cfg/spec/마스크 조합으로 선언하고 체크포인트 가중치를 로드한다."""
     # regression_model은 항상 cfg["model"]의 저장값(v4는 항상 "mlp") 그대로 쓴다 — 다른
@@ -240,7 +178,6 @@ def _build_and_load_model(cfg: dict, data: SimpleNamespace, shared_hi_mask,
     model = SCRModel(
         d_head=cfg["model"]["d_head"], dropout=cfg["model"]["dropout"],
         spec=data.spec, model_cfg=p1_model_cfg,
-        shared_hi_mask=shared_hi_mask,
     ).to(device)
     model.load_state_dict(ckpt["model_state"], strict=True)
     model.eval()
@@ -279,8 +216,7 @@ def main() -> None:
     run = _resolve_run_and_config(args.run_dir)
     ckpt_info = _load_checkpoint(run.run_dir)
     data = _build_dataset(run.cfg)
-    shared_hi_mask = _build_shared_mask(data.spec, run.summary)
-    model = _build_and_load_model(run.cfg, data, shared_hi_mask, run.device, ckpt_info.ckpt)
+    model = _build_and_load_model(run.cfg, data, run.device, ckpt_info.ckpt)
     result = _run_evaluation(model, run.device, data, run.cfg, run.run_dir)
 
     # 2026-09-06: metrics/metrics.json 등은 기본으로 항상 저장(예전엔 --export-for-visualize

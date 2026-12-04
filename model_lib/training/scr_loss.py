@@ -108,26 +108,14 @@ class SCRLoss(nn.Module):
     def _raw_hi_penalty(
         self, model: nn.Module, eff_cost_vec: torch.Tensor, device: torch.device,
     ) -> torch.Tensor:
-        """raw HI L0 페널티 — 방향 게이트 확률 합. 게이트가 고정 마스크(test)면 기여 없음(0).
-        shared_gate가 있으면(v4) specific/shared 폭을 원래 컬럼 순서로 재조립해
-        cost_vec(N_HI)과 맞춘다."""
+        """raw HI L0 페널티 — 방향 게이트 확률 합. 게이트가 고정 마스크(test)면 기여 없음(0)."""
         penalty = torch.zeros(1, device=device)
         if model._fixed_scen:
             return penalty
 
-        shared_gate = getattr(model, "shared_gate", None)  # v4: HI 일부가 scen_gates
-            # 대신 시나리오 무관 shared_gate로 라우팅됨 — 있으면 scen_gates[s]는
-            # N_HI보다 좁은 폭(specific 몫만)이라, cost_vec(N_HI)과 맞추려면 원래
-            # 컬럼 순서로 재조립해야 함.
         raw_penalty = torch.zeros(1, device=device)
         for gate in model.scen_gates:
-            if shared_gate is not None:
-                p_scen = torch.zeros_like(self.cost_vec)
-                p_scen[model._shared_idx] = shared_gate.gate_prob()
-                if len(model._specific_idx) > 0:
-                    p_scen[model._specific_idx] = gate.gate_prob()
-            else:
-                p_scen = gate.gate_prob()
+            p_scen = gate.gate_prob()
             raw_penalty = raw_penalty + (eff_cost_vec * p_scen).sum()
         norm = self.l0_norm_constant if self.l0_norm_constant is not None else model.n_scenarios
         return penalty + raw_penalty / norm

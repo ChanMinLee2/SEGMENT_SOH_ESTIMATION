@@ -41,10 +41,6 @@ class SCRModel(nn.Module):
         scen_masks: Optional[torch.Tensor] = None,           # (n_scenarios, N_HI) bool
         model_cfg: Optional[dict] = None,  # regression_model 선택 등
         spec=None,   # ScenarioSpec | None  (None → qfrac default)
-        shared_hi_mask: Optional[torch.Tensor] = None,  # Phase 1(v4): bool (N_HI,) —
-            # interaction.py 산출물 기반. True인 HI는 시나리오 무관 단일
-            # shared_gate로, False인 HI는 기존처럼 시나리오별 scen_gates로 라우팅한다.
-            # None(기본)이면 완전히 비활성 — 기존과 100% 동일 동작(전부 scen_gates).
         n_gate_groups: Optional[int] = None,  # 2026-10-10: 리팩토링 전 phase1_trainer_v2.py의
             # --warmstart-branch-epoch 커리큘럼을 복원 — scen_gates의 실제 게이트 뱅크
             # 크기를 n_scenarios 대신 이 값으로 줄이고, 모든 시나리오를 그 뱅크로
@@ -55,8 +51,7 @@ class SCRModel(nn.Module):
             #   2: 방향(충전/방전)별로 공유 게이트 2개(2026-10-10 추가 — 각 방향 안의
             #      시나리오 3개가 그 방향 게이트 하나를 공유, spec.charge_scenario_ids/
             #      discharge_scenario_ids 기준)
-            # shared_hi_mask(v4, interaction.py)와 함께 쓸 수 있다 — 이 축소는 raw HI의
-            # "시나리오 전용(specific)" 몫에만 적용된다. None(기본)이면 기존과 100% 동일.
+            # None(기본)이면 기존과 100% 동일.
     ):
         super().__init__()
         check_model_cfg(model_cfg)   # 옛 분류기 키: noscen 의미면 통과, 아니면 레거시 오류
@@ -91,13 +86,11 @@ class SCRModel(nn.Module):
             bad.append(f"noscen spec(시나리오 2개·클래스 1개)이 아님(n_scenarios={self.n_scenarios})")
         if mc.get("scen_head_embed", False):
             bad.append("scen_head_embed와 함께 쓸 수 없음")
-        if shared_hi_mask is not None:
-            bad.append("공유 게이트(interaction json) 없이 써야 함 — ACTIVE_INTERACTION_JSON=\"\"")
         if n_gate_groups is not None:
             bad.append("웜스타트(n_gate_groups)와 함께 쓸 수 없음")
         if bad:
             raise ValueError("SCRModel(방향 게이트): " + "; ".join(bad))
-        self._build_scen_gates(scen_masks, shared_hi_mask, _scen_gate_bank_size)
+        self._build_scen_gates(scen_masks, _scen_gate_bank_size)
 
         # Capacity head — input: scen_x (N_HI) || direction (1)
         # || cap_init (1) [|| q_ref (1)]. model_cfg["regression_model"]에 따라
@@ -123,27 +116,12 @@ class SCRModel(nn.Module):
             self.register_buffer("hl_centers", (edges[:-1] + edges[1:]) / 2, persistent=False)
 
     def _build_scen_gates(
-        self, scen_masks: Optional[torch.Tensor],
-        shared_hi_mask: Optional[torch.Tensor], gate_bank_size: int,
+        self, scen_masks: Optional[torch.Tensor], gate_bank_size: int,
     ) -> None:
-        """Stage B — per-scenario gates (n_scenarios × N_HI), 단 shared_hi_mask가 있으면
-        그 HI들은 이 폭에서 빠지고 shared_gate가 대신 담당한다(v4)."""
-        self.shared_gate = None
-        if shared_hi_mask is not None:
-            shared_hi_mask = shared_hi_mask.bool()
-            shared_idx = torch.nonzero(shared_hi_mask, as_tuple=False).flatten()
-            specific_idx = torch.nonzero(~shared_hi_mask, as_tuple=False).flatten()
-            self.register_buffer("_shared_idx", shared_idx)
-            self.register_buffer("_specific_idx", specific_idx)
-            if len(shared_idx) > 0:
-                self.shared_gate = HardConcreteGate(len(shared_idx))
-            scen_gate_width = len(specific_idx)
-        else:
-            scen_gate_width = N_HI
-
+        """Stage B — 방향(시나리오)별 게이트 (n_scenarios × N_HI)."""
         if scen_masks is None:
             self.scen_gates = nn.ModuleList([
-                HardConcreteGate(scen_gate_width) for s in range(gate_bank_size)
+                HardConcreteGate(N_HI) for s in range(gate_bank_size)
             ])
             self._fixed_scen = False
         else:
@@ -160,7 +138,7 @@ class SCRModel(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """시나리오별 게이트 컬렉션(scen_gates) 공통 라우팅 로직.
         각 세그먼트를 자기 시나리오(scen_idx)에 해당하는 gates[s]로만 통과시킨다.
-        x: (B, width) — width는 게이트 폭(raw HI면 N_HI, 공유 게이트가 있으면 specific 폭).
+        x: (B, N_HI).
         gates: nn.ModuleList(독립 HardConcreteGate).
         Returns (masked_x, z): 둘 다 x와 같은 shape."""
         masked = torch.zeros_like(x)
@@ -179,29 +157,11 @@ class SCRModel(nn.Module):
         """raw HI(scen_gates, 폭 N_HI) 전용. Phase2는 고정 마스크(scen_masks)를 쓸 수 있어
         그 경우만 별도 분기 — 학습 가능한 게이트일 때는 _apply_gate_list로 위임.
 
-        shared_gate가 있으면(v4) N_HI 폭을 shared_idx/specific_idx로 쪼개서, shared 부분은
-        시나리오 무관 단일 shared_gate로(scen_idx 라우팅 없음 — 전체 배치에 동일 적용),
-        specific 부분만 기존처럼 scen_gates[s]로 라우팅한 뒤 원래 컬럼 위치로 재조립한다.
-        재조립하므로 반환 shape/컬럼 순서는 shared_gate 유무와 무관하게 항상 (B,N_HI) 그대로라
-        cap_head 등 하위 코드는 변경이 필요 없다.
-
         2026-10-10: n_gate_groups(웜스타트 커리큘럼)가 설정돼 있으면, 아래 분기를 타기
         전에 scen_idx를 먼저 그룹 인덱스로 치환한다(_gate_group_map)."""
         if self._gate_group_map is not None:
             scen_idx = self._gate_group_map[scen_idx]
-        if self.shared_gate is not None:
-            masked = torch.zeros_like(x)
-            z_out = torch.zeros_like(x)
-            x_shared = x[:, self._shared_idx]
-            m_shared, z_shared = self.shared_gate(x_shared)
-            masked[:, self._shared_idx] = m_shared
-            z_out[:, self._shared_idx] = z_shared
-            if len(self._specific_idx) > 0:
-                x_specific = x[:, self._specific_idx]
-                m_specific, z_specific = self._apply_gate_list(self.scen_gates, x_specific, scen_idx)
-                masked[:, self._specific_idx] = m_specific
-                z_out[:, self._specific_idx] = z_specific
-        elif self._fixed_scen:
+        if self._fixed_scen:
             masked = torch.zeros_like(x)
             z_out  = torch.zeros_like(x)
             for s in range(self.n_scenarios):
@@ -284,7 +244,7 @@ class SCRModel(nn.Module):
         게이트(_gate_group_assignment로 판정)의 log_alpha를 detach().clone()해
         초기화하고(그 시점 이후로는 완전히 독립적으로, 자기 시나리오 데이터만으로
         학습됨), 호출 이후 이 모델은 n_gate_groups=None인 평범한 n_scenarios-게이트
-        SCRModel과 동일하게 동작한다. shared_gate(v4 HI축 공유)는 이 메서드가 건드리지 않는다.
+        SCRModel과 동일하게 동작한다.
 
         Returns (old_params, new_params) — 호출자(train.py)가 옵티마이저 상태를 old는
         제거(모멘텀 폐기)하고 new는 새로 추가(모멘텀 0부터 재시작)하는 데 쓴다."""
@@ -322,7 +282,7 @@ class SCRModel(nn.Module):
     @torch.no_grad()
     def regression_effective_masks(self) -> torch.Tensor:
         """(n_scenarios, N_HI) 0/1 — 평가 모드에서 시나리오(방향)별로 회귀 입력에 실제 값이 들어가는 raw HI.
-        forward()와 같은 게이트 함수를 그대로 써서 shared_gate·warmstart 그룹 매핑을
+        forward()와 같은 게이트 함수를 그대로 써서 warmstart 그룹 매핑을
         모두 반영한다."""
         was_training = self.training
         self.eval()

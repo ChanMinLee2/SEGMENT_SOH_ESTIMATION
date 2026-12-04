@@ -2,7 +2,7 @@
 run_pipeline.py
 
 LFP SOH Prediction 전체 파이프라인 실행기.
-데이터 전처리(Step 1~4)부터 모델 학습/평가(Step 5~9)까지 지원.
+데이터 전처리(Step 1~4)부터 모델 학습/평가(Step 8~9)까지 지원.
 
 2026-09-21 리팩토링: CLI 파라미터를 "자주 바꾸는 것"과 "거의 안 바꾸는 것"으로 나눠
 `parameters.py`로 옮겼다. `--include-stat-leak`/`--exclude-dqdv-leak` 두 불리언
@@ -30,19 +30,19 @@ LFP SOH Prediction 전체 파이프라인 실행기.
 파이프라인에서 완전히 제거했다 — train.py가 게이트+cap_head를
 전부 포함한 단일 통합 모델을 한 번에 학습한다.
 
-2026-09-18: interaction.py(상호작용 검정)를 학습 앞단 스텝으로 신규 편입 — 파이프라인 밖에서 손으로 순서대로 돌려야 했던 산출물 체인을 한 번에 같은
-axis-config/data-dir/split-seed로 연결한다.
+2026-09-18: 상호작용 검정→시너지 그룹→커널 HI를 학습 앞단 스텝으로 편입했었다(아래 R2~R4에서 전부 제거).
 
 2026-12-04 R2: Step 7(커널 HI 피처 생성)과 결합 다중공선성 배제를 제거했다. 스텝 번호는
 폴더 번호와 맞추려고 그대로 두며(7은 비어 있음), 폴더 번호 재정렬은 따로 한다.
 2026-12-04 R3: Step 6(HI 시너지 그룹 구성)과 시너지 다중공선성 판정을 제거했다(6도 비어 있음).
+2026-12-04 R4: Step 5(HI-시나리오 상호작용 검정)와 그 결과로 만들던 공유 게이트를 제거했다.
+지금 스텝은 1~4(데이터)와 8(학습)·9(평가)다.
 
 2026-09-24: `5_model/`(코드 없이 과거 run 아카이브만 남아있던 폴더)을
 `legacy_results/`로 이름 변경하면서 생긴 번호 공백을 없애려고, HI 세그먼트
 시각화(`hi_segment_viz.py`)를 HI 상관 분석과 같은 Step 4로 합치고(둘 다
-`4_hi_analysis/` 소속 — 이제 스텝 하나에 스크립트 두 개), 그 뒤 상호작용 검정→(시너지
-그룹→커널 HI)→학습→평가를 Step 5~9로 한 칸씩 당겼다(구 6~10 → 신 5~9). 폴더 이름도
-`5_interaction/`~`9_eval/`로 동시에 개명해 "폴더 번호 = 스텝 번호" 원칙을 유지한다.
+`4_hi_analysis/` 소속 — 이제 스텝 하나에 스크립트 두 개), 그 뒤 스텝들을 Step 5~9로 한 칸씩 당겼다(구 6~10 → 신 5~9). 폴더 이름도 동시에 개명해
+"폴더 번호 = 스텝 번호" 원칙을 유지한다.
 
 사용(실험값을 바꾸려면 parameters.py를 먼저 수정):
   python run_pipeline.py                          # 전체 파이프라인 (Step 1부터)
@@ -76,7 +76,7 @@ for _stream in (sys.stdout, sys.stderr):
 ROOT = Path(__file__).resolve().parent
 
 # train.py는 "{MMDD_HHMM}_p1v2_{tag}_seed{seed}" 형식으로 저장한다.
-# 2026-09-23: 5_model/ 전체를 run_pipeline.py 스텝 순서에 맞춰 6_interaction/~10_eval/ +
+# 2026-09-23: 5_model/ 전체를 run_pipeline.py 스텝 순서에 맞춰 스텝 폴더 +
 # model_lib/(공유 인프라)로 재분배했다 — 새 run은 전부 model_lib/results/ 밑에 쌓인다.
 # 기존 run 데이터(noscen/scen/HI63/64/66 등, 대용량)는 legacy_results/experiments/
 # phase1_lab/results/에 그대로 남겨뒀다(재배치 리스크 회피 — 2026-09-21 결정과 동일
@@ -84,10 +84,6 @@ ROOT = Path(__file__).resolve().parent
 # 번호와도 대응하지 않는 순수 아카이브임을 이름으로 명확히 함).
 P1V2_RUNS_DIR = ROOT / "model_lib" / "results" / "p1v2_runs"
 LEGACY_P1V2_RUNS_DIR = ROOT / "legacy_results" / "experiments" / "phase1_lab" / "results" / "p1v2_runs"
-
-# interaction-json의 최종 fallback(ACTIVE_INTERACTION_JSON=None이고 이번 run_dir에 Step 5
-# 산출물도 없을 때) — parameters.py: FIXED_LEGACY_V4_INTERACTION_JSON의 별칭.
-P1V4_INTERACTION_JSON = P.FIXED_LEGACY_V4_INTERACTION_JSON
 
 # (번호, 이름, 스크립트 경로, 기본 추가 인자, --workers 지원 여부)
 # 2026-09-24: legacy_results/ 개명으로 생긴 번호 공백을 없애려고 HI 세그먼트 시각화를
@@ -106,11 +102,10 @@ STEPS = [
     # hi_correlation.py::main()이 끝에 자동으로 호출하도록 바꿔서, Step4는 이제
     # 엔트리 하나로 추출+상관분석+전체 플롯을 한 프로세스 안에서 전부 처리한다.
     (4, "HI 상관 분석",            "4_hi_analysis/hi_correlation.py",  [],                   False),
-    (5, "HI-시나리오 상호작용 검정", "5_interaction/interaction.py", [], False),
     (8, "SCR Phase 1 학습(v4)",    "8_train/train.py",     [], False),
     (9, "Phase 1 평가",           "9_eval/test.py", [], False),
 ]
-N_STEPS = max(s[0] for s in STEPS)  # 번호에 빈 칸(6, 7)이 있어 len(STEPS)가 아니라 최대 번호
+N_STEPS = max(s[0] for s in STEPS)  # 번호에 빈 칸(5~7)이 있어 len(STEPS)가 아니라 최대 번호
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -139,24 +134,6 @@ def _latest_p1v2_run_dir() -> Path | None:
 
 def _run_dir_for(run_ts: str, p1_tag: str, seed: int) -> Path:
     return P1V2_RUNS_DIR / f"{run_ts}_p1v2_{p1_tag}_seed{seed}"
-
-
-def _interaction_out_path(run_dir: Path, tag: str) -> Path:
-    return run_dir / f"hi_scenario_interaction_{tag}.json"
-
-
-def _resolve_interaction_path(
-    interaction_json: str | None, interaction_out: Path, default_json: str,
-) -> str | None:
-    """Step 8(학습)/9(평가)용 interaction-json 최종 해석 — 3단 우선순위: 1) parameters.py: ACTIVE_INTERACTION_JSON이 명시적으로 주어지면(빈
-    문자열 포함) 그 값 그대로(빈 문자열이면 아예 전달 안 함, v0/v2/v3 재현용) 2) Step 5
-    (자동 경로)을 이번 실행에서 방금 만들었거나 이전에 만들어둔 파일이 있으면 그걸
-    3) 그것도 없으면 default_json(v4 정식 고정 경로)로 최종 fallback."""
-    if interaction_json is not None:
-        return interaction_json or None
-    if interaction_out.exists():
-        return str(interaction_out)
-    return default_json
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -241,7 +218,6 @@ def main():
     # 직접 실행할 것 — 그쪽은 자기 CLI를 그대로 유지한다.
     workers = min(P.ACTIVE_WORKERS, os.cpu_count() or 1)
     force_extract = P.ACTIVE_FORCE_EXTRACT
-    interaction_json = P.ACTIVE_INTERACTION_JSON
     hi_cost_weighted_l0 = P.ACTIVE_HI_COST_WEIGHTED_L0
     n_hi = P.ACTIVE_N_HI
     p1_tag = P.ACTIVE_P1_TAG
@@ -260,44 +236,26 @@ def main():
 
     selected = [s for s in STEPS if args.from_step <= s[0] <= to_step]
 
-    # Step 5~9이 전부 공유하는 실험 폴더 — seed는 원래 Step 8(학습) 전용 값이지만,
+    # Step 8~9가 공유하는 실험 폴더 — seed는 원래 Step 8(학습) 전용 값이지만,
     # 폴더명에 필요해서 여기서 한 번만 해석한다(train.py는 --seed/--split-seed가
-    # 필수라 미지정 시 42로 채우는 것과 동일 규칙). run_ts도 여기서 한 번만 찍어서 Step 5~8
-    # 내내 같은 타임스탬프를 쓴다.
+    # 필수라 미지정 시 42로 채우는 것과 동일 규칙).
     _seed = seed if seed is not None else P.FIXED_DEFAULT_SEED
     run_ts = datetime.now().strftime("%m%d_%H%M")
     run_dir = _run_dir_for(run_ts, p1_tag, _seed)
-    if any(s[0] in (5, 8, 9) for s in selected):
+    if any(s[0] in (8, 9) for s in selected):
         run_dir.mkdir(parents=True, exist_ok=True)
-
-    # 상호작용 태그 — p1_tag에서 자동 파생(FIXED_INTERACTION_TAG가
-    # None이면 항상 이 경로). 실제 파일 경로는 100% 이 태그 + run_dir로 결정되므로,
-    # Step 5를 이번에 안 돌려도 이전에 같은 p1-tag+seed로 만들어둔 결과물이 run_dir에
-    # 있으면 Step 8가 그대로 찾아 쓴다.
-    interaction_tag = P.FIXED_INTERACTION_TAG or f"{p1_tag}_interaction"
-    interaction_out = _interaction_out_path(run_dir, interaction_tag)
-
-    # 미리보기용 1회 해석(아래 print 요약에만 씀) — 실제로 Step 8에 전달되는 값은 Step 8
-    # 블록에서 다시 해석한다(Step 5를 같은 실행에서 막 돌려 파일이 생긴 경우를 반영하기 위함).
-    resolved_interaction = _resolve_interaction_path(
-        interaction_json, interaction_out, P1V4_INTERACTION_JSON,
-    )
 
     print("\n" + "="*60)
     print("  LFP SOH Prediction — 전체 파이프라인")
     print("="*60)
     print(f"  스텝 범위   : {args.from_step} → {to_step}")
     print(f"  병렬 워커   : {workers}  (데이터 스텝 전용)")
-    if any(s[0] in (5, 8, 9) for s in selected):
+    if any(s[0] in (8, 9) for s in selected):
         print(f"  실험 폴더   : {run_dir}")
-    if any(s[0] == 5 for s in selected):
-        print(f"  interaction-tag: {interaction_tag}  (Step 5 출력 -> {interaction_out.name})")
     if any(s[0] == 8 for s in selected):
         print(f"  Phase1 설정 : parameters.py: P1_MODEL_CONFIG  (Step 8, train.py)")
         print(f"  Phase1 tag  : {p1_tag}")
         print(f"  n-hi        : {n_hi}")
-        print(f"  interaction : {resolved_interaction or '(미사용)'}"
-              f"{'  [자동: Step 5 결과]' if interaction_json is None and interaction_out.exists() else ''}")
         print(f"  hi-cost-weighted-l0: {hi_cost_weighted_l0}")
         if lambda_l0_override is not None:
             print(f"  lambda-l0   : {lambda_l0_override} (고정)")
@@ -330,52 +288,25 @@ def main():
         #    직접 읽게 바뀌어서, 이제 축 정보를 CLI로 받는 파이프라인 스텝이 하나도
         #    없다. axis_config 변수 자체는 위 요약 print에서만 계속 쓰인다.)
 
-        # ── Step 5(HI-시나리오 상호작용 검정, interaction.py) 전용 — 2026-09-30부로
-        #    --out-dir(run_pipeline.py가 여러 스텝이 공유하는 실험 폴더를 계산해서
-        #    넘겨주는 값, parameters.py로 복원 불가)만 남고 나머지(split-seed/alpha/
-        #    min-effect-size/tag/data-dir/seg-data-dir)는 전부 interaction.py 자신이
-        #    parameters.py에서 직접 읽는다 ──────────────────────────────────────
-        if num == 5:
-            step_extra += ["--out-dir", str(run_dir)]
-
         # ── Step 8(SCR Phase 1 학습, train.py) 전용 — 2026-10-02부로 --output-dir만
         #    남고 나머지(seg-axis/axis-config/data-dir/seg-data-dir/charge-m/
         #    discharge-m/scen-k/seed/split-seed/train-cycle-frac/beta-min/device/
         #    max-epochs/patience/batch-size/tag/lambda-l0-override/
         #    l0-warmup-epochs-override/l0-norm-constant/hi-cost-weighted-l0/
-        #    val-rmse-epsilon/interaction-json)는 전부 train.py 자신이 parameters.py에서
-        #    직접 읽는다(interaction.py 정리와 동일 원칙) — interaction-json은 train.py가
-        #    3단 우선순위 패턴으로 같은 --output-dir 안에서 직접 찾는다 ──────
+        #    val-rmse-epsilon)는 전부 train.py 자신이 parameters.py에서 직접 읽는다 ──────
         if num == 8:
             step_extra += ["--output-dir", str(run_dir)]
 
-            # 맨 위 미리보기 값을 그대로 쓰지 않는 이유는 Step 5를 이번 실행에 포함시켰다면
-            # 지금쯤 파일이 실제로 생겨있어야 정상이기 때문.
-            _interaction_now = _resolve_interaction_path(
-                interaction_json, interaction_out, P1V4_INTERACTION_JSON,
-            )
-            if _interaction_now != resolved_interaction:
-                print(f"\n  [안내] Step 5 결과가 방금 반영됨 — interaction-json: {_interaction_now}")
-            resolved_interaction = _interaction_now
-
             if n_hi != 66:
-                print(f"\n  [안내] SOH_EXCLUDE_STAT_LEAK/SOH_EXCLUDE_DQDV_LEAK을 Step 5~9 "
-                      f"하위 프로세스 환경에 명시 주입합니다(N_HI={n_hi}). N_HI가 64가 "
-                      "아니면 interaction-json도 그 N_HI 기준으로 "
-                      "새로 만든 파일이 아니면 shape 불일치로 실패합니다.")
+                print(f"\n  [안내] SOH_EXCLUDE_STAT_LEAK/SOH_EXCLUDE_DQDV_LEAK을 Step 8~9 "
+                      f"하위 프로세스 환경에 명시 주입합니다(N_HI={n_hi}).")
             else:
                 print(f"\n  [안내] N_HI=66(전부 포함) — SOH_EXCLUDE_STAT_LEAK=0/"
-                      "SOH_EXCLUDE_DQDV_LEAK=0을 하위 프로세스 환경에 명시 주입합니다. "
-                      "interaction-json이 66-HI 기준 파일이 아니면 "
-                      "shape 불일치로 실패합니다.")
+                      "SOH_EXCLUDE_DQDV_LEAK=0을 하위 프로세스 환경에 명시 주입합니다.")
 
         # ── Step 9(평가, test.py) 전용 — 2026-10-02부로 --run-dir만 남고 나머지
-        #    (checkpoint/interaction-json/rep-cells/data-dir/seg-data-dir/device)는
-        #    전부 test.py 자신이 parameters.py에서 직접 읽는다(train.py 정리와
-        #    동일 원칙) — interaction은 CLI로 안 받아도
-        #    그 run 자신의 p1v2_summary.json에 train.py가 이미 기록해둔 값을 test.py가
-        #    그대로 읽으므로(parameters.py: ACTIVE_*가 명시돼 있으면 그게 최우선)
-        #    run_pipeline.py가 resolved_* 값을 넘겨줄 필요가 없어졌다 ──────────
+        #    (checkpoint/rep-cells/device)는 전부 test.py 자신이 parameters.py에서
+        #    직접 읽는다(train.py 정리와 동일 원칙) ──────────
         if num == 9:
             run_src = str(p1_run_dir) if p1_run_dir else None
             if run_src is None:
@@ -388,19 +319,14 @@ def main():
                 print("\n  [경고] Phase 1 run 디렉터리를 찾을 수 없습니다. "
                       "--run-dir을 직접 지정하려면 9_eval/test.py를 따로 실행하세요.")
 
-        # v0~v4 체크포인트 계보는 N_HI를 상호작용 검정(5)/
-        # 학습(8)/평가(9) 전부 동일하게 맞춰야 한다(전부 build_datasets를 거쳐 N_HI가
+        # v0~v4 체크포인트 계보는 N_HI를 학습(8)/평가(9) 전부 동일하게 맞춰야 한다(전부 build_datasets를 거쳐 N_HI가
         # 이 값에 따라 갈리는 스크립트들). run_step()의 env = os.environ.copy()가 호출
         # 셸의 기존 환경변수를 그대로 물려받으므로, 매번 두 값을 명시적으로 "0"/"1"로
         # 못박아 호출 셸 상태와 무관하게 만든다(2026-09-20 버그 수정 — 예전엔 "필요할
         # 때만 추가"라 호출 셸에 이미 SOH_EXCLUDE_STAT_LEAK=1이 켜져 있으면 --n-hi 66을
         # 줘도 못 지워서 조용히 무시됐음).
-        # 2026-09-27: Step 5의 --model-config(프리셋 yaml) 요구사항 폐기 — interaction.py도
-        # train.py와 동일하게 parameters.py: P1_MODEL_CONFIG를
-        # 직접 참조하도록 바뀌어서, 파이프라인 전 스텝이 yaml을 아예 거치지 않는다
-        # (단일 소스 원칙 완성).
         _extra_env = None
-        if num in (5, 8, 9):
+        if num in (8, 9):
             _exclude_stat_leak, _exclude_dqdv_leak = P.N_HI_TO_ENV[n_hi]
             _extra_env = {
                 "SOH_EXCLUDE_STAT_LEAK": _exclude_stat_leak,

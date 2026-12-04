@@ -35,6 +35,7 @@ _SUMMARY_KEYS = {
     "kernel_l0_scale": _ANY,               # 커널 게이트가 없으면 무관
     "kernel_scope": _ANY,
     "synergy_groups_json": _FALSY,         # 시너지 그룹 게이트(R3에서 제거)
+    "interaction_json": _FALSY,            # 상호작용 검정 기반 공유 게이트(R4에서 제거)
 }
 
 
@@ -57,7 +58,7 @@ def _bad(section: dict | None, rules: dict, where: str) -> list[str]:
 
 def _raise(bad: list[str], what: str) -> None:
     if bad:
-        raise LegacyRunError(f"시나리오/분류기/커널/시너지 레거시 {what}: " + "; ".join(bad)
+        raise LegacyRunError(f"시나리오/분류기/커널/시너지/공유 게이트 레거시 {what}: " + "; ".join(bad)
                              + " — 이 설정은 현재 코드로 재현할 수 없습니다.")
 
 

@@ -11,12 +11,12 @@ Stage1(체크포인트 선택 기준 변경) + Stage2(temperature annealing)를 
 
 2026-10-02: main()을 단일 책임 원칙에 따라 7개 서브함수로 분리했다(동작 변화
 없는 순수 구조 정리) — t1_set_params_and_config(파라미터/컨피그) ->
-t2_load_pkl_json(output_dir 확정 + interaction 경로 resolve + 데이터셋/
-json 로드) -> t3_build_tensor_masks(shared_hi_mask) ->
+t2_load_pkl_json(output_dir 확정 + 데이터셋 로드) ->
 t4_build_model_and_hparams(로더/SCRModel/SCRLoss/L0 스케줄러/optimizer) ->
 t5_define_output_paths(gates/logs 디렉터리 + config.yaml + 초기 summary) ->
 t6_run_training_loop(에폭 반복) -> t7_save_results(최종 체크포인트 복원 +
 게이트 JSON/플롯 + 최종 summary).
+2026-12-04 R4: 상호작용 검정 기반 공유 게이트(t3_build_tensor_masks)를 제거했다 — 번호는 그대로.
 """
 
 from __future__ import annotations
@@ -76,43 +76,16 @@ RESULTS_DIR = PROJECT_ROOT / "model_lib" / "results" / "p1v2_runs"
 
 def _parse_args() -> argparse.Namespace:
     # 2026-10-02: --output-dir 하나만 남기고 전부 제거 — 나머지는 이미 parameters.py가
-    # 단일 소스인 값의 CLI 통로였을 뿐이다(hi_correlation.py/interaction.py 정리와 동일 원칙).
+    # 단일 소스인 값의 CLI 통로였을 뿐이다(hi_correlation.py 정리와 동일 원칙).
     p = argparse.ArgumentParser(description="Phase1 v2 — 체크포인트 기준 변경 + temperature annealing")
     p.add_argument("--output-dir", default=None, dest="output_dir",
                    help="run 산출물(gates/checkpoints/logs/config.yaml 등)을 저장할 폴더를 "
                         "직접 지정 — 주어지면 이 경로를 그대로 쓰고, RESULTS_DIR 밑에 "
                         "{timestamp}_p1v2_{tag}_seed{seed} 폴더를 새로 만들지 않는다. "
-                        "run_pipeline.py가 Step 5~9 산출물과 같은 "
-                        "폴더에 학습 결과를 모으려고 씀 — interaction-json "
-                        "자동탐색도 이 폴더를 기준으로 한다(모듈 docstring 참고). 단독 실행 시 "
+                        "run_pipeline.py가 평가 산출물과 같은 "
+                        "폴더에 학습 결과를 모으려고 씀. 단독 실행 시 "
                         "기본(미지정)이면 기존과 100%% 동일하게 타임스탬프 폴더를 새로 만든다.")
     return p.parse_args()
-
-
-def _resolve_interaction_path(
-    interaction_json: str | None, interaction_out: Path, default_json: str,
-) -> str | None:
-    """run_pipeline.py의 동명 함수와 동일 로직(2026-10-02 이식) — 3단 우선순위:
-    1) parameters.py: ACTIVE_INTERACTION_JSON이 명시적으로 주어지면(빈 문자열 포함) 그
-    값 그대로(빈 문자열이면 아예 전달 안 함, v0/v2/v3 재현용) 2) 이번 run의 output_dir
-    안에 Step 5(자동 경로) 산출물이 있으면 그걸 3) 그것도 없으면 default_json(v4 정식
-    고정 경로)로 최종 fallback."""
-    if interaction_json is not None:
-        return interaction_json or None
-    if interaction_out.exists():
-        return str(interaction_out)
-    return default_json
-
-
-def _path_source(resolved: str | None, explicit: str | None, auto_path: Path) -> str:
-    """resolved 값이 _resolve_interaction_path의 3단 우선순위 중
-    어디서 나왔는지 콘솔 출력용으로 되짚는다(2026-10-02 신설) — 새 상태를 따로 들고
-    다니지 않고 resolved를 auto_path 문자열과 직접 비교해서 판별."""
-    if explicit is not None:
-        return "parameters.py 명시값"
-    if resolved == str(auto_path):
-        return "자동탐색(이번 run_dir)"
-    return "legacy v4 기본값"
 
 
 def _resolve_device(s: str) -> torch.device:
@@ -124,10 +97,6 @@ def _resolve_device(s: str) -> torch.device:
 def _gate_saturation_fraction(model: SCRModel) -> float:
     """게이트 확률이 애매한 [0.1,0.9] 구간에 있는 비율 — 낮을수록 더 확실하게 이산화됨."""
     gates = list(model.scen_gates)
-    if model.shared_gate is not None:
-        gates.append(model.shared_gate)  # v4: scen_gates가 shared 몫만큼 좁아진 대신
-            # shared_gate가 그 몫을 담당하므로, 얘를 빼면 포화도가 실제보다 낮게(더 좋게)
-            # 잘못 나온다 — 전체 게이트 파라미터 집합에 반드시 포함해야 함.
     probs = [gate.gate_prob().detach().cpu() for gate in gates]
     p = torch.cat(probs)
     return float(((p > 0.1) & (p < 0.9)).float().mean().item())
@@ -135,61 +104,20 @@ def _gate_saturation_fraction(model: SCRModel) -> float:
 
 def _mean_off_hi_count(model: SCRModel) -> float:
     """2026-10-08: 에폭별 loss_curves.png에 "몇 개의 raw HI가 꺼져 있는지" 추이를
-    같이 보여주기 위한 헬퍼 — 시나리오별로 전체 폭(N_HI=64) gate_prob 벡터를
-    복원(_save_scen_masks_with_shared와 동일한 shared+specific 재조립 로직)한 뒤
-    gate_prob<=0.5인 개수를 세고, 6개 시나리오 평균을 반환한다. 체크포인트 없이도
+    같이 보여주기 위한 헬퍼 — 시나리오(방향)별 gate_prob 벡터에서
+    gate_prob<=0.5인 개수를 세고, 시나리오 평균을 반환한다. 체크포인트 없이도
     현재 게이트 파라미터만으로 즉시 계산 가능(데이터 forward 불필요).
 
     2026-10-10: ACTIVE_WARMSTART_BRANCH_EPOCH로 model.scen_gates 뱅크가 축소돼 있는
     동안(branch_scen_gates() 호출 전, model._gate_group_map is not None)은 시나리오
     s가 아니라 그 그룹(model._gate_group_map[s])의 게이트를 읽어야 한다 — 안 그러면
     scen_gates[s]가 뱅크 폭(1 또는 2)을 넘어서 IndexError가 난다."""
-    n_hi = model.scen_gates[0].gate_prob().numel() if model.shared_gate is None else (
-        model._shared_idx.numel() + model._specific_idx.numel())
     off_counts = []
     for s in range(model.n_scenarios):
         gate_idx = int(model._gate_group_map[s]) if model._gate_group_map is not None else s
-        if model.shared_gate is not None:
-            full_prob = torch.zeros(n_hi)
-            full_prob[model._shared_idx.detach().cpu()] = model.shared_gate.gate_prob().detach().cpu()
-            if model._specific_idx.numel() > 0:
-                full_prob[model._specific_idx.detach().cpu()] = model.scen_gates[gate_idx].gate_prob().detach().cpu()
-        else:
-            full_prob = model.scen_gates[gate_idx].gate_prob().detach().cpu()
+        full_prob = model.scen_gates[gate_idx].gate_prob().detach().cpu()
         off_counts.append(int((full_prob <= 0.5).sum().item()))
     return float(sum(off_counts) / len(off_counts))
-
-
-def _save_scen_masks_with_shared(model: SCRModel, json_path, hi_cols_by_seg: dict[int, list[str]]) -> None:
-    """v4 전용: model.shared_gate가 있으면 scen_gates[s](specific 폭)와 shared_gate를
-    원래 컬럼 순서로 재조립해서, 기존과 동일한 seg_{s}_ranked/names/probs/seg_name
-    스키마로 저장한다(하위 분석 스크립트가 무수정으로 읽을 수 있게). shared_gate가
-    없으면(shared_hi_mask 미지정) train_scr.py의 원본 함수로 그대로 위임."""
-    if model.shared_gate is None:
-        _save_scen_masks_to_json(model, json_path, hi_cols_by_seg)
-        return
-
-    n_hi = len(next(iter(hi_cols_by_seg.values())))
-    shared_idx = model._shared_idx.detach().cpu()
-    specific_idx = model._specific_idx.detach().cpu()
-    shared_prob = model.shared_gate.gate_prob().detach().cpu()
-
-    out = {}
-    seg_names = model.spec.scenario_names
-    for s in range(model.n_scenarios):
-        full_prob = torch.zeros(n_hi)
-        full_prob[shared_idx] = shared_prob
-        if len(specific_idx) > 0:
-            full_prob[specific_idx] = model.scen_gates[s].gate_prob().detach().cpu()
-        ranked = full_prob.argsort(descending=True).tolist()
-        probs = [round(float(full_prob[i]), 6) for i in ranked]
-        out[f"seg_{s}_ranked"] = ranked
-        out[f"seg_{s}_names"] = [hi_cols_by_seg[s][i] for i in ranked]
-        out[f"seg_{s}_probs"] = probs
-        out[f"seg_{s}_seg_name"] = seg_names[s]
-    json_path.parent.mkdir(parents=True, exist_ok=True)
-    json_path.write_text(json.dumps(out, indent=2, ensure_ascii=False))
-    print(f"[p1v2] Saved scen HI ranking(shared_gate 반영) -> {json_path} (시나리오별 {n_hi}개 랭킹)")
 
 
 def _soh_bin_weights(target: torch.Tensor, edges: list[float], power: float) -> list[float]:
@@ -306,10 +234,7 @@ def t1_set_params_and_config() -> SimpleNamespace:
 
 
 def t2_load_pkl_json(args: argparse.Namespace, params: SimpleNamespace) -> SimpleNamespace:
-    """2) json 로드 — output_dir를 데이터 로딩 전에 먼저 확정하고(아래
-    interaction 자동탐색이 이 경로를 기준으로 하기 때문),
-    interaction-json을 3단 우선순위로 resolve해 콘솔에 보여준 뒤, 세그먼트
-    데이터셋(train/val/test)을 로드한다."""
+    """2) output_dir를 확정하고 세그먼트 데이터셋(train/val/test)을 로드한다."""
     tag, seed = params.tag, params.seed
 
     if args.output_dir:
@@ -318,51 +243,15 @@ def t2_load_pkl_json(args: argparse.Namespace, params: SimpleNamespace) -> Simpl
         timestamp = datetime.now().strftime("%masks%d_%H%M")
         output_dir = RESULTS_DIR / f"{timestamp}_p1v2_{tag}_seed{seed}"
 
-    interaction_tag = P.FIXED_INTERACTION_TAG or f"{tag}_interaction"
-    interaction_auto = output_dir / f"hi_scenario_interaction_{interaction_tag}.json"
-
-    interaction_json = _resolve_interaction_path(
-        P.ACTIVE_INTERACTION_JSON, interaction_auto, P.FIXED_LEGACY_V4_INTERACTION_JSON,
-    )
-    # 데이터 로딩(수 분 소요 가능) 전에 바로 찍는다 — 3단 우선순위(명시값/자동탐색/legacy
-    # fallback) 중 어디서 왔는지도 같이 보여줘서, 뭘 쓰는지 학습이 끝날 때까지 안 기다리고
-    # 바로 확인할 수 있게 한다(2026-10-02 신설, _path_source는 모듈 상단 함수).
-    print(f"[p1v2] interaction-json        : "
-          + (f"{interaction_json} "
-             f"[{_path_source(interaction_json, P.ACTIVE_INTERACTION_JSON, interaction_auto)}]"
-             if interaction_json else "(미사용)"))
-
     train_ds, val_ds, test_ds, _norm = build_datasets(params.cfg, spec=params.spec)
 
     return SimpleNamespace(
-        output_dir=output_dir, interaction_json=interaction_json,
+        output_dir=output_dir,
         train_ds=train_ds, val_ds=val_ds, test_ds=test_ds,
     )
 
 
-def t3_build_tensor_masks(params: SimpleNamespace, data: SimpleNamespace) -> SimpleNamespace:
-    """3) 텐서 마스킹 — interaction.py의 유의성 판정을 shared_hi_mask 텐서로 만든다."""
-    shared_hi_mask = None
-    if data.interaction_json:
-        interaction_data = json.loads(Path(data.interaction_json).read_text(encoding="utf-8"))
-        ref_seg_name = params.spec.scenario_names[0]
-        ref_cols = get_hi_cols_for_seg(ref_seg_name)
-        suffix = f"_{ref_seg_name}"
-        concepts_in_order = [c[: -len(suffix)] if c.endswith(suffix) else c for c in ref_cols]
-        per_hi = interaction_data["per_hi"]
-        shared_hi_mask = torch.tensor(
-            [not per_hi.get(c, {"significant": False})["significant"] for c in concepts_in_order],
-            dtype=torch.bool,
-        )
-        n_shared = int(shared_hi_mask.sum().item())
-        print(f"[p1v2] interaction-json 적용: {data.interaction_json} "
-              f"({n_shared}/{len(shared_hi_mask)}개 HI -> shared_gate, "
-              f"{len(shared_hi_mask) - n_shared}개 -> 기존 scen_gates)")
-
-    return SimpleNamespace(shared_hi_mask=shared_hi_mask)
-
-
-def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace, masks: SimpleNamespace) -> SimpleNamespace:
+def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace) -> SimpleNamespace:
     """4) 모델 선언 및 하이퍼파라미터 세팅 — 배치 로더, SCRModel/SCRLoss, lambda_l0/
     L0 스케줄러, optimizer/scheduler까지 전부 구성한다."""
     cfg = params.cfg
@@ -384,7 +273,6 @@ def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace, m
     model = SCRModel(
         d_head=cfg["model"]["d_head"], dropout=cfg["model"]["dropout"],
         spec=params.spec, model_cfg=p1_model_cfg,
-        shared_hi_mask=masks.shared_hi_mask,
         n_gate_groups=(2 if params.warmstart_branch_epoch is not None else None),
     ).to(params.device)
     if params.warmstart_branch_epoch is not None:
@@ -488,7 +376,6 @@ def t5_define_output_paths(params: SimpleNamespace, data: SimpleNamespace, hyper
         "beta_min": params.beta_min, "l0_fully_ramped_epoch": hyperparams.l0_fully_ramped_ep,
         "output_dir": str(output_dir),
         "n_hi": N_HI, "exclude_stat_leak": EXCLUDE_STAT_LEAK, "exclude_dqdv_leak": EXCLUDE_DQDV_LEAK,
-        "interaction_json": data.interaction_json,
         "l0_norm_constant": params.l0_norm_constant,
         "hi_cost_weighted_l0": params.hi_cost_weighted_l0,
         "warmstart_branch_epoch": params.warmstart_branch_epoch,
@@ -703,7 +590,7 @@ def t7_save_results(params: SimpleNamespace, data: SimpleNamespace, hyperparams:
     # raw HI(x_hi) 랭킹 저장.
     hi_cols_ref = get_hi_cols_for_seg("dis_hi")
     hi_cols_by_seg = {s: get_hi_cols_for_seg(spec.scenario_names[s]) for s in range(spec.n_scenarios)}
-    _save_scen_masks_with_shared(model, output_dir / "gates" / "regression_HIs.json", hi_cols_by_seg)
+    _save_scen_masks_to_json(model, output_dir / "gates" / "regression_HIs.json", hi_cols_by_seg)
     _save_effective_regression_his(model, output_dir / "gates" / "regression_effective_HIs.json", hi_cols_by_seg)
 
     _plot_gate_probs(
@@ -721,7 +608,6 @@ def t7_save_results(params: SimpleNamespace, data: SimpleNamespace, hyperparams:
         "beta_min": params.beta_min, "l0_fully_ramped_epoch": hyperparams.l0_fully_ramped_ep,
         "output_dir": str(output_dir),
         "n_hi": N_HI, "exclude_stat_leak": EXCLUDE_STAT_LEAK, "exclude_dqdv_leak": EXCLUDE_DQDV_LEAK,
-        "interaction_json": data.interaction_json,
         "l0_norm_constant": params.l0_norm_constant,
         "hi_cost_weighted_l0": params.hi_cost_weighted_l0,
         "warmstart_branch_epoch": params.warmstart_branch_epoch,
@@ -738,8 +624,7 @@ def main() -> None:
     args = _parse_args()
     params = t1_set_params_and_config()
     data = t2_load_pkl_json(args, params)
-    masks = t3_build_tensor_masks(params, data)
-    hyperparams = t4_build_model_and_hparams(params, data, masks)
+    hyperparams = t4_build_model_and_hparams(params, data)
     paths = t5_define_output_paths(params, data, hyperparams)
     loop = t6_run_training_loop(params, hyperparams, paths)
     t7_save_results(params, data, hyperparams, paths, loop)

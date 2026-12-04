@@ -62,8 +62,6 @@ ACTIVE_HI_COST_WEIGHTED_L0 = False      # L0 페널티에 HI 카테고리별 비
 FIXED_KERNEL_L0_SCALE = 1.0             # 회귀 커널 게이트 L0 배율. 1.0=기본, 0.0=커널 압력 없음(9/11 재현용)
 FIXED_KERNEL_SCOPE = "own"              # 회귀 커널 적용 범위. "own"=자기 시나리오 커널만(기본),
                                          # "cross"=전 시나리오 커널을 모든 행에 계산해 시나리오마다 전부 후보로(9/11 방식)
-ACTIVE_USE_PROBE_KERNEL = False         # 분류기(Stage A)에 커널 HI 후보 사용 여부.
-                                         # True면 커널 HI 다중공선성도 함께 적용됨
 ACTIVE_WARMSTART_BRANCH_EPOCH = None    # 웜스타트 분기 커리큘럼 — None=비활성(기본,
                                          # scen_gates=시나리오별 n개로 바로 학습). 정수
                                          # T를 주면 epoch<T 동안 scen_gates가 방향별
@@ -231,10 +229,6 @@ FIXED_L0_NORM_CONSTANT = None           # L0 페널티 정규화 상수. None=n_
                                          # 고정 — 비교 끝나면 None으로 되돌릴 것.
 FIXED_VAL_RMSE_EPSILON = 0.00005        # 체크포인트 선택 시 val_rmse 개선 판정 최소폭
 FIXED_DEVICE = None                     # 연산 장치. None=auto(cuda 우선) — Step 8/9 공용
-FIXED_CHARGE_PROBE_M = None             # 충전 probe 게이트 top-m 오버라이드(수동
-                                         # ablation 전용). None=cfg 기본값(10)
-FIXED_DISCHARGE_PROBE_M = None          # 방전 probe 게이트 top-m 오버라이드.
-                                         # None=cfg 기본값(10)
 FIXED_SCEN_K_COUNT = None               # 시나리오별 회귀 게이트 top-k 오버라이드.
                                          # None=cfg 기본값(25)
 # kernel_features_pkl/interaction_json을 둘 다 못 찾았을 때(Step 5~7을 건너뛴 경우)
@@ -290,12 +284,7 @@ P1_MODEL_CONFIG: dict = {
         "nominal_capacities": {"MIT": 1.1, "HUST": 1.2},  # 데이터셋별 공칭 용량(Ah)
         "datasets": FIXED_CANONICAL_DATASETS.copy(),
     },
-    "classifier": {
-        "charge_probe_m": 10,            # 충전 probe 게이트 top-m
-        "discharge_probe_m": 10,         # 방전 probe 게이트 top-m
-    },
     "model": {
-        "d_probe": 64,                   # 분류기 은닉 차원
         "d_head": 128,                   # 회귀 헤드 은닉 차원
         "dropout": 0.2,
         "tr_n_heads": 4,                 # transformer 헤드 수(regression_model="transformer"류 전용)
@@ -306,18 +295,12 @@ P1_MODEL_CONFIG: dict = {
         "tr_attn_off": False,            # True면 토큰 간 attention 차단(각 토큰이 자기 자신만 봄, 어블레이션용)
         "resnet_n_blocks": 4,           # resnet_tab 전용
         "resnet_d_hidden_factor": 2.0,
-        "regression_model": "transformer",       # 회귀 헤드 종류: mlp|transformer|i_transformer|resnet_tab|ft_transformer
+        "regression_model": "transformer",       # 회귀 헤드 종류: mlp|transformer|i_transformer|resnet_tab
         "mlp_hidden_dims": [128, 64],
-        "direction_gate_only": True,     # 2026-12-04: 방향(충전/방전)별 게이트 하나씩만 — probe 게이트·분류기 없음.
-                                         # noscen(assign none) 전용, drop_probe_from_regression=True·lambda_scen=0과 함께
-        "drop_probe_from_regression": True,  # True면 cap_head 입력에서 probe_x 제외(mlp/resnet_tab/transformer/i_transformer 지원, ft_transformer만 미지원)
-        "probe_union_into_scen": False,  # True면 probe_x를 따로 붙이지 않고 회귀 raw HI 블록을 x·OR(z_probe, z_scen) 한 덩어리(N_HI칸)로 — drop_probe_from_regression=False와 함께 써야 함
         "soc_ref_to_regression": ACTIVE_SOC_REF_TO_REGRESSION,  # True면 cap_head 입력에 q_ref 1칸 추가(mlp/resnet_tab만 지원)
     },
     "loss": {
-        "lambda_scen": 0.0,              # 분류 CE 손실 가중치. 0=분류기 없음(2026-12-04 noscen 기본, 옛 scen은 0.01)
         "lambda_l0": 0,               # L0 희소화 페널티 가중치(기본값 — 보통 ACTIVE_LAMBDA_L0_OVERRIDE로 덮어씀)
-        "lambda_l0_auto": False,          # lambda_l0 자동 계산 여부
         "lambda_l0_schedule": "delayed_warmup",  # none|delayed_warmup|exp_ramp|cyclic
         "lambda_l0_warmup_epochs": 50,
         "lambda_l0_ramp_epochs": 100,

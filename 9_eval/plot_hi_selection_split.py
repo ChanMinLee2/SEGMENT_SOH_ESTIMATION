@@ -1,33 +1,26 @@
 """
 9_eval/plot_hi_selection_split.py
 
-분류 선택 / 회귀 선택 HI 매트릭스 두 장(2026-12-02).
+회귀 입력 HI 매트릭스(HI × 방향 게이트, 2026-12-02 작성, 2026-12-04 R1에서 분류기 그림 제거).
 
-기존 plot_hi_selection_matrix.py는 regression_HIs.json의 시나리오 게이트 확률만 그려서
-(1) union 모드에서 회귀 입력의 다른 절반인 방향(probe) 게이트가 빠지고, (2) 결합 다중공선성
-배제 마스크가 반영되지 않고, (3) 선택 표시 기준(gate_prob ≥ 0.9)이 평가 모드의 실제 판정과
-달랐다. 저장된 gate_prob는 학습 끝의 BETA(anneal, 기본 0.1까지 내려가지만 조기 종료 시
-그보다 큼)로 계산된 값이라 run마다 경계가 다르다. 평가 모드 판정은 BETA와 무관하게
+저장된 gate_prob는 학습 끝의 BETA(anneal)로 계산된 값이라 run마다 경계가 다르다. 평가 모드
+판정은 BETA와 무관하게
     open ⇔ sigmoid(log_alpha)·(ζ−γ)+γ > 0 ⇔ log_alpha > logit(−γ/(ζ−γ)) = logit(1/12)
 이므로, 이 스크립트는 최종 선택 체크포인트(checkpoints/best_by_saturation.pt)의 log_alpha를
 직접 읽어 판정한다(재학습 없음, torch 필요).
 
-scr_model.py와 같은 합성 규칙(union 모드):
-    분류기 입력(방향 d)  = P_d · PM_d
-    회귀 입력(시나리오 s) = ((P_d(s) · PM_d(s)) ∪ S_s) · RM_s
-P=방향 게이트, S=시나리오 게이트(공유 HI는 shared_gate), PM=분류기 배제 마스크
-(removed_raw_idx_classifier를 방향별 합집합), RM=회귀 배제 마스크(removed_raw_idx).
+회귀 입력(방향 s) = S_s · RM_s
+S=방향 게이트(공유 HI는 shared_gate), RM=회귀 배제 마스크(removed_raw_idx).
 배제 마스크가 학습에 실제로 적용됐는지는 summary 경로만으로 알 수 없어서(배제 끔 run도 경로가
 남음), 두 가정(적용/미적용)으로 회귀 입력을 계산해 gates/regression_effective_HIs.json과
 정확히 일치하는 쪽을 택한다. 둘 다 안 맞으면 경고하고 effective json을 정답으로 쓴다.
 
 출력(<run-dir>/gates/):
-  hi_selection_classifier.png  — HI × 방향(충전/방전)
-  hi_selection_regression.png  — HI × 시나리오, 셀마다 어느 게이트가 열었는지와 배제 여부
-  hi_selection_split.json      — 위 판정 원자료(개수, HI 이름 목록)
+  hi_selection_regression.png  — HI × 방향, 셀마다 열림/배제/닫힘
+  hi_selection_split.json      — 위 판정 원자료(HI 이름 목록)
 
 행 순서는 run과 무관하게 고정(범주 stat/diff/lfp/morph 안에서 HI 인덱스 순) — run끼리
-같은 줄을 바로 비교할 수 있다. 시나리오 게이트를 공유하는 HI(HI_sh)는 이름 뒤에 †.
+같은 줄을 바로 비교할 수 있다. 게이트를 공유하는 HI(HI_sh)는 이름 뒤에 †.
 
 사용 예:
   python 9_eval/plot_hi_selection_split.py --run-dir model_lib/results/p1v2_runs/<run>
@@ -55,17 +48,14 @@ CAT_COLORS = {"stat": "#1f77b4", "diff": "#d9600b", "lfp": "#2b8a2b", "morph": "
 
 # 셀 상태 → (색, 설명)
 STATE = {
-    "both":  ("#1d6b5f", "방향 + 시나리오 게이트"),
-    "dir":   ("#4f8fd6", "방향 게이트만"),
-    "scen":  ("#e0a030", "시나리오 게이트만"),
+    "open":  ("#1d6b5f", "방향 게이트 열림"),
     "excl":  ("#d9d9d9", "게이트는 열림, 배제로 막힘"),
     "off":   ("#f7f7f7", "닫힘"),
-    "used":  ("#1d6b5f", "분류기 입력"),
 }
 
 
 def _parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="분류 선택 / 회귀 선택 HI 매트릭스")
+    p = argparse.ArgumentParser(description="회귀 입력 HI 매트릭스")
     p.add_argument("--run-dir", required=True, dest="run_dir")
     p.add_argument("--out-dir", default=None, dest="out_dir", help="기본: <run-dir>/gates/")
     return p.parse_args()
@@ -89,22 +79,9 @@ def _load(run_dir: Path) -> dict:
     for i, nm in zip(reg["seg_0_ranked"], reg["seg_0_names"]):
         names[i] = _strip(nm, seg_names[0])
 
-    spec_p = run_dir / "scenario_spec.json"
-    charge_ids = None
-    if spec_p.exists():
-        spec = json.loads(spec_p.read_text(encoding="utf-8"))
-        charge_ids = spec.get("charge_scenario_ids")
-    if charge_ids is None:
-        charge_ids = [s for s, n in enumerate(seg_names) if n.startswith("chg") or n == "charge"]
-    dir_of = [0 if s in charge_ids else 1 for s in range(n_s)]
-
     ck = torch.load(run_dir / "checkpoints" / "best_by_saturation.pt", map_location="cpu")
     sd = ck["model_state"]
     is_open = lambda t: (t > OPEN_LOGIT).tolist()
-    if "charge_probe_gate.log_alpha" in sd:
-        P = [is_open(sd["charge_probe_gate.log_alpha"]), is_open(sd["discharge_probe_gate.log_alpha"])]
-    else:   # direction_gate_only(2026-12-04): probe 게이트 없음 — 방향 게이트는 scen_gates 0/1
-        P = [[False] * n_hi, [False] * n_hi]
     shared = set()
     S = []
     for s in range(n_s):
@@ -125,7 +102,6 @@ def _load(run_dir: Path) -> dict:
 
     # 배제 마스크(적용됐을 때의 모양)
     RM = [[True] * n_hi for _ in range(n_s)]
-    PM = [[True] * n_hi for _ in range(2)]
     summ = json.loads((run_dir / "p1v2_summary.json").read_text(encoding="utf-8"))
     cr_path = summ.get("combined_redundancy_json") or ""
     have_cr = bool(cr_path) and Path(cr_path).exists()
@@ -134,30 +110,15 @@ def _load(run_dir: Path) -> dict:
         cr = json.loads(Path(cr_path).read_text(encoding="utf-8"))
         cr_thr = cr.get("threshold")
         by = cr.get("by_scenario", cr)
-        cls_level = [[True] * n_hi for _ in range(n_s)]
         for nm, info in by.items():
             if nm not in seg_names:
                 continue
             s = seg_names.index(nm)
             for i in info.get("removed_raw_idx", []):
                 RM[s][i] = False
-            for i in info.get("removed_raw_idx_classifier", []):
-                cls_level[s][i] = False
-        for d in (0, 1):
-            ids = [s for s in range(n_s) if dir_of[s] == d]
-            PM[d] = [any(cls_level[s][i] for s in ids) for i in range(n_hi)]
 
     def compose(applied: bool):
-        out = []
-        for s in range(n_s):
-            d = dir_of[s]
-            row = []
-            for i in range(n_hi):
-                p = P[d][i] and (PM[d][i] or not applied)
-                v = (p or S[s][i]) and (RM[s][i] or not applied)
-                row.append(v)
-            out.append(row)
-        return out
+        return [[S[s][i] and (RM[s][i] or not applied) for i in range(n_hi)] for s in range(n_s)]
 
     truth = None
     if eff is not None:
@@ -171,10 +132,10 @@ def _load(run_dir: Path) -> dict:
     if applied is None:
         print("[plot] 경고: 게이트 합성 결과가 regression_effective_HIs.json과 일치하지 않음 — "
               "effective json을 회귀 입력의 정답으로 사용")
-    return dict(names=names, seg_names=seg_names, n_s=n_s, n_hi=n_hi, dir_of=dir_of, P=P, S=S,
-                PM=PM, RM=RM, applied=bool(applied), match=applied is not None, truth=truth,
-                shared=shared, compose=compose, run=run_dir.name, sel_epoch=ck.get("epoch"), cr_thr=cr_thr,
-                n_removed=sum(not v for row in RM for v in row) + sum(not v for row in PM for v in row))
+    return dict(names=names, seg_names=seg_names, n_s=n_s, n_hi=n_hi, S=S,
+                RM=RM, applied=bool(applied), match=applied is not None, truth=truth,
+                shared=shared, run=run_dir.name, sel_epoch=ck.get("epoch"), cr_thr=cr_thr,
+                n_removed=sum(not v for row in RM for v in row))
 
 
 def _row_order(names: list[str]) -> list[int]:
@@ -210,26 +171,12 @@ def main() -> None:
     # 회귀 셀 상태
     reg_state = [[None] * n_s for _ in range(n_hi)]
     for s in range(n_s):
-        d = D["dir_of"][s]
         for i in range(n_hi):
-            p_raw, s_raw = D["P"][d][i], D["S"][s][i]
-            p = p_raw and (D["PM"][d][i] or not applied)
-            used = (p or s_raw) and (D["RM"][s][i] or not applied)
+            s_raw = D["S"][s][i]
+            used = s_raw and (D["RM"][s][i] or not applied)
             if D["truth"] is not None and not D["match"]:
                 used = i in D["truth"][s]
-            if used:
-                reg_state[i][s] = "both" if (p and s_raw) else ("dir" if p else "scen")
-            elif p_raw or s_raw:
-                reg_state[i][s] = "excl"
-            else:
-                reg_state[i][s] = "off"
-    cls_state = [[None] * 2 for _ in range(n_hi)]
-    for d in (0, 1):
-        for i in range(n_hi):
-            if D["P"][d][i]:
-                cls_state[i][d] = "used" if (D["PM"][d][i] or not applied) else "excl"
-            else:
-                cls_state[i][d] = "off"
+            reg_state[i][s] = "open" if used else ("excl" if s_raw else "off")
 
     def label(i):
         return names[i] + (" †" if i in D["shared"] else "")
@@ -270,26 +217,14 @@ def main() -> None:
         applied = False  # 막힌 칸이 없으니 범례에서도 뺀다
     h = max(7.0, n_hi * 0.15)
 
-    # ---- 분류 선택
-    cols_c = ["충전", "방전"]
-    counts_c = [sum(cls_state[i][d] == "used" for i in range(n_hi)) for d in (0, 1)]
-    fig, ax = plt.subplots(figsize=(3.6, h))
-    draw(ax, cls_state, [f"{c}\n{n}" for c, n in zip(cols_c, counts_c)], "분류기 입력 HI")
-    keys = ["used"] + (["excl"] if applied else []) + ["off"]
-    fig.legend(handles=[Patch(facecolor=STATE[k][0], edgecolor="#999", label=STATE[k][1]) for k in keys],
-               loc="upper center", ncol=len(keys), fontsize=7, bbox_to_anchor=(0.5, 1.0), frameon=False)
-    fig.suptitle(f"분류 선택 · {D['run']} · {mask_txt}", fontsize=8, y=1.03)
-    fig.savefig(out_dir / "hi_selection_classifier.png", dpi=150, bbox_inches="tight")
-    plt.close(fig)
-
     # ---- 회귀 선택
-    counts_r = [sum(reg_state[i][s] in ("both", "dir", "scen") for i in range(n_hi)) for s in range(n_s)]
+    counts_r = [sum(reg_state[i][s] == "open" for i in range(n_hi)) for s in range(n_s)]
     fig, ax = plt.subplots(figsize=(1.0 * n_s + 2.6, h))
     draw(ax, reg_state, [f"{n}\n{c}" for n, c in zip(D["seg_names"], counts_r)], "회귀기 입력 HI")
-    keys = ["both", "dir", "scen"] + (["excl"] if applied else []) + ["off"]
+    keys = ["open"] + (["excl"] if applied else []) + ["off"]
     fig.legend(handles=[Patch(facecolor=STATE[k][0], edgecolor="#999", label=STATE[k][1]) for k in keys],
                loc="upper center", ncol=3, fontsize=7, bbox_to_anchor=(0.5, 1.02), frameon=False)
-    fig.suptitle(f"회귀 선택 · {D['run']} · {mask_txt} · † 시나리오 공유 게이트",
+    fig.suptitle(f"회귀 선택 · {D['run']} · {mask_txt} · † 공유 게이트",
                  fontsize=8, y=1.05)
     fig.savefig(out_dir / "hi_selection_regression.png", dpi=150, bbox_inches="tight")
     plt.close(fig)
@@ -297,16 +232,15 @@ def main() -> None:
     summary = {
         "run": D["run"], "selected_epoch": D["sel_epoch"], "mask_applied": applied, "mask_label": mask_txt,
         "matches_effective_json": D["match"], "open_rule": "log_alpha > logit(1/12)",
-        "classifier": {cols_c[d]: [names[i] for i in range(n_hi) if cls_state[i][d] == "used"] for d in (0, 1)},
-        "classifier_excluded": {cols_c[d]: [names[i] for i in range(n_hi) if cls_state[i][d] == "excl"] for d in (0, 1)},
-        "regression": {D["seg_names"][s]: {k: [names[i] for i in range(n_hi) if reg_state[i][s] == k]
-                                            for k in ("both", "dir", "scen", "excl")} for s in range(n_s)},
+        "regression": {D["seg_names"][s]: [names[i] for i in range(n_hi) if reg_state[i][s] == "open"]
+                       for s in range(n_s)},
+        "regression_excluded": {D["seg_names"][s]: [names[i] for i in range(n_hi) if reg_state[i][s] == "excl"]
+                                for s in range(n_s)},
         "shared_hi": sorted(names[i] for i in D["shared"]),
     }
     (out_dir / "hi_selection_split.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
-    print(f"[plot] 저장: {out_dir / 'hi_selection_classifier.png'}, hi_selection_regression.png "
+    print(f"[plot] 저장: {out_dir / 'hi_selection_regression.png'} "
           f"({mask_txt}, effective json 일치={D['match']})")
-    print(f"  분류기 입력: 충전 {counts_c[0]}, 방전 {counts_c[1]}")
     print("  회귀 입력: " + ", ".join(f"{n} {c}" for n, c in zip(D["seg_names"], counts_r)))
 
 

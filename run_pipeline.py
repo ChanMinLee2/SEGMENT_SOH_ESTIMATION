@@ -27,7 +27,7 @@ LFP SOH Prediction 전체 파이프라인 실행기.
 
 2026-09-03: SCR Phase 1 학습을 `train.py`(v0~v5 게이트 안정화 계보)로 교체하고,
 기본 레시피를 v4로 맞췄다. 구 시나리오 분류기 스텝과 구 SCR Phase 2 스텝은
-파이프라인에서 완전히 제거했다 — train.py가 probe게이트+시나리오게이트+cap_head를
+파이프라인에서 완전히 제거했다 — train.py가 게이트+cap_head를
 전부 포함한 단일 통합 모델을 한 번에 학습한다.
 
 2026-09-18: synergy.py/kernel.py/interaction.py(상호작용 검정→시너지 그룹→커널 HI
@@ -517,14 +517,11 @@ def main():
                 print("  파이프라인 중단.")
                 sys.exit(1)
 
-        # ── Step 9 완료 후: 분류 선택 / 회귀 선택 HI 매트릭스 두 장 자동 생성 —
-        # 순수 시각화 부산물이라 실패해도 파이프라인 전체를 막지 않는다.
-        # 2026-12-02: 시나리오 게이트 확률만 그리던 plot_hi_selection_matrix.py 대신
-        # 체크포인트 log_alpha로 방향 게이트·시나리오 게이트·배제 마스크를 합성한
-        # plot_hi_selection_split.py를 쓴다(옛 스크립트는 Fig. 5 스크립트가 함수를 재사용해 남겨 둠). ──
+        # ── Step 9 완료 후: 회귀 입력 HI 매트릭스 자동 생성(체크포인트 log_alpha 기준) —
+        # 순수 시각화 부산물이라 실패해도 파이프라인 전체를 막지 않는다. ──
         if num == 9 and ok and run_src:
             plot_script = ROOT / "9_eval" / "plot_hi_selection_split.py"
-            print(f"\n  → HI 선택 매트릭스(분류/회귀) 플랏 생성: {run_src}")
+            print(f"\n  → HI 선택 매트릭스 플랏 생성: {run_src}")
             subprocess.run(
                 [sys.executable, str(plot_script), "--run-dir", str(run_src)],
                 cwd=str(ROOT),

@@ -62,7 +62,7 @@ from common.scenario import get_segmenter  # noqa: E402
 # 게이트 확률 JSON 저장/로드는 model_lib/utils/gate_io.py 단일 소스(2026-09-24 —
 # model_lib/legacy/train_scr.py(Stage0)에서 v4가 실제 쓰는 부분만 옮기고 파일은 삭제).
 from utils.gate_io import (  # noqa: E402
-    _save_probe_masks_to_json, _save_scen_masks_to_json, _save_effective_regression_his,
+    _save_scen_masks_to_json, _save_effective_regression_his,
 )
 # 시각화는 전부 8_train/plot.py(이 폴더 로컬, 2026-10-02에 _plot_gate_probs를
 # gate_io.py에서 이쪽으로 이동 — 6_synergy/plot.py·7_kernel/plot.py와 동일 관례).
@@ -150,7 +150,7 @@ def _resolve_device(s: str) -> torch.device:
 
 def _apply_kernel_features(
     datasets: list, pkl_path: Path, spec, combined_redundancy: dict | None = None,
-    use_probe_kernel: bool = False, keep_all_scen_for: tuple = (), scope: str = "own",
+    keep_all_scen_for: tuple = (), scope: str = "own",
 ) -> tuple[dict[int, list[str]], list[int], dict[int, list[float]]]:
     """kernel.py 산출물을 로드해 각 dataset에 x_kernel(정규화된
     RBF 커널 융합값)을 새로 붙인다 — x_hi(raw HI)는 건드리지 않는다(v2: 대체가 아니라
@@ -175,19 +175,8 @@ def _apply_kernel_features(
     카테고리 비용(hi_schema.CATEGORY_COSTS)의 평균이다 — kernel.py가
     pkl 저장 시점에 f["cost"]로 미리 계산해둔 값을 그대로 읽는다(구 pkl 호환: 없으면 1.0).
 
-    2026-10-07(분류기용 커널 HI 추가, 2026-10-09 기본 비활성으로 롤백): 시나리오별
-    predict를 "자기 시나리오 행만"이 아니라 "전체 행"에 대해 돌려서 (N, n_scenarios,
-    max_k) 후보 텐서 x_kernel_all을 계산하면 ds.x_kernel_probe(분류기용, 전체 시나리오
-    후보 보존)도 같이 뽑을 수 있었는데, 실측 결과(58개 후보 중 2개만 쓰임, 회귀 성능
-    무변화) 분류기 쪽은 효과가 없다고 판단해 use_probe_kernel=False(기본)면 이 비싼
-    경로(계산량 대략 n_scenarios배) 자체를 건너뛰고 기존처럼 "자기 시나리오 행만"
-    predict한다 — ds.x_kernel_probe는 안 만들어지고 FastTensorLoader도 자동으로
-    배치에 안 실음. use_probe_kernel=True면 2026-10-07 동작을 재현한다.
-
-    2026-11-05: keep_all_scen_for에 든 dataset(평가용 test 등)은 위 전체 후보 텐서를
-    ds.x_kernel_all로도 남긴다. ds.x_kernel은 진짜 scen_idx로 고른 값이라 hard/soft 라우팅
-    평가에서 오분류된 행에 정답 시나리오의 커널 HI가 들어가는 누수가 있었다 —
-    scr_evaluator.py가 x_kernel_all에서 예측 시나리오의 행을 다시 골라 쓴다.
+    2026-11-05: keep_all_scen_for에 든 dataset은 시나리오별 커널 후보 전체
+    (N, n_scenarios, max_k)를 ds.x_kernel_all로도 남긴다.
 
     2026-11-30(scope="cross", K12~K14): 9/11 방식 재현. 결합 배제를 통과한 전 시나리오
     커널(K개)을 모든 행에 계산해 한 줄로 붙이고, 시나리오마다 K개 전부를 게이트 후보로 둔다
@@ -243,8 +232,6 @@ def _apply_kernel_features(
         for ds, pr in zip(datasets, raw_preds):
             xk = torch.from_numpy(((pr - mu) / sd).astype(np.float32))
             ds.x_kernel = xk
-            if use_probe_kernel:
-                ds.x_kernel_probe = xk.unsqueeze(1).expand(-1, spec.n_scenarios, -1)
             if any(ds is k for k in keep_all_scen_for):
                 ds.x_kernel_all = xk.unsqueeze(1).expand(-1, spec.n_scenarios, -1)
         names = [f["name"] for f in flat]
@@ -261,8 +248,8 @@ def _apply_kernel_features(
         scen_idx_np = ds.scen_idx.numpy()
         n = x.shape[0]
         keep_all = any(ds is k for k in keep_all_scen_for)
-        if use_probe_kernel or keep_all:
-            # 모든 시나리오(진짜 scen_idx와 무관) x 전체 행 — 분류기용 "후보" 포함.
+        if keep_all:
+            # 모든 시나리오(진짜 scen_idx와 무관) x 전체 행.
             x_kernel_all = np.zeros((n, spec.n_scenarios, max_k), dtype=np.float32)
             for s in range(spec.n_scenarios):
                 for local_j, f in enumerate(feats_by_scen[s]):
@@ -272,14 +259,9 @@ def _apply_kernel_features(
             # — x_kernel_all[row, scen_idx_np[row], :]와 수학적으로 동일(predict가 행
             # 독립적이라 부분집합/전체 predict 결과가 일치).
             ds.x_kernel = torch.from_numpy(x_kernel_all[np.arange(n), scen_idx_np, :])
-            # 분류기용: 전체 시나리오 후보 그대로 보존.
-            if use_probe_kernel:
-                ds.x_kernel_probe = torch.from_numpy(x_kernel_all)
-            if keep_all:
-                ds.x_kernel_all = torch.from_numpy(x_kernel_all)
+            ds.x_kernel_all = torch.from_numpy(x_kernel_all)
         else:
-            # 기본(2026-10-09 롤백): 자기 시나리오 행만 predict — 분류기용 전체 후보는
-            # 계산하지 않는다(x_kernel_probe 자체를 안 만듦).
+            # 기본: 자기 시나리오 행만 predict.
             x_kernel = np.zeros((n, max_k), dtype=np.float32)
             for s in range(spec.n_scenarios):
                 row_mask = scen_idx_np == s
@@ -304,12 +286,7 @@ def _build_redundancy_mask(combined_redundancy: dict, spec, key: str = "removed_
     쪽을 SCRModel(redundancy_mask=...)용 bool 텐서 (n_scenarios, N_HI)로 만든다(2026-09-18,
     요구사항2를 raw HI에도 게이트 구조로 강제 — scr_model.py의 _apply_scen_gate가 이 마스크를
     scen_gates 출력에 곱해 False 위치는 log_alpha와 무관하게 항상 0으로 만든다). True=허용,
-    False=그 시나리오에서 배제된 raw HI.
-
-    key(2026-10-09 추가): 기본 "removed_raw_idx"(회귀용, SOH 상관 기준 2순위)가
-    아니라 "removed_raw_idx_classifier"(분류기용, 분산 기준 2순위)를 주면 같은
-    시나리오별 구조로 분류기 전용 마스크를 만든다 — kernel.py::k6_build_combined_
-    redundancy가 두 필드를 같은 edges/degree에서 2순위만 다르게 계산해 저장한다."""
+    False=그 시나리오에서 배제된 raw HI."""
     by_scenario = combined_redundancy.get("by_scenario", combined_redundancy)
     seg_name_to_idx = {n: i for i, n in enumerate(spec.scenario_names)}
     mask = torch.ones(spec.n_scenarios, N_HI, dtype=torch.bool)
@@ -322,27 +299,11 @@ def _build_redundancy_mask(combined_redundancy: dict, spec, key: str = "removed_
     return mask
 
 
-def _build_probe_redundancy_mask(combined_redundancy: dict, spec) -> torch.Tensor:
-    """2026-10-09: 분류기(Stage A) 전용 다중공선성 마스크 — 시나리오별
-    removed_raw_idx_classifier(분산 기준 2순위)로 (n_scenarios, N_HI) 마스크를 만든 뒤,
-    그 방향에 속한 시나리오들을 합집합(하나라도 허용하면 허용)으로 합쳐 (2, N_HI)로
-    축소한다. 예전엔 회귀용 redundancy_mask를 그대로 union했었는데(2026-10-07),
-    이제는 애초에 2순위 기준부터 다른 별도 계산 결과를 union한다."""
-    scen_level = _build_redundancy_mask(combined_redundancy, spec, key="removed_raw_idx_classifier")
-    ch_mask = scen_level[spec.charge_scenario_ids].any(dim=0)
-    dis_mask = scen_level[spec.discharge_scenario_ids].any(dim=0)
-    return torch.stack([ch_mask, dis_mask], dim=0)  # (2, N_HI)
-
-
 def _gate_saturation_fraction(model: SCRModel) -> float:
     """게이트 확률이 애매한 [0.1,0.9] 구간에 있는 비율 — 낮을수록 더 확실하게 이산화됨."""
-    gates = [g for g in (model.charge_probe_gate, model.discharge_probe_gate) if g is not None]
-    gates += list(model.scen_gates)   # direction_gate_only면 probe 게이트가 None(2026-12-04)
+    gates = list(model.scen_gates)
     if model.scen_kernel_gates is not None:
         gates += list(model.scen_kernel_gates)
-    if model.probe_kernel_gates is not None:
-        gates += list(model.probe_kernel_gates)  # 2026-10-07: 분류기용 커널 후보 블록도
-            # 학습 가능한 게이트 파라미터라 포화도 집계에서 빠지면 안 됨(위 scen_kernel_gates와 동일 이유).
     if model.shared_gate is not None:
         gates.append(model.shared_gate)  # v4: scen_gates가 shared 몫만큼 좁아진 대신
             # shared_gate가 그 몫을 담당하므로, 얘를 빼면 포화도가 실제보다 낮게(더 좋게)
@@ -481,7 +442,6 @@ def t1_set_params_and_config() -> SimpleNamespace:
     ckpt_select_rule = getattr(P, "ACTIVE_CKPT_SELECT_RULE", "legacy")
     if ckpt_select_rule not in ("legacy", "tiebreak"):
         raise RuntimeError(f"ACTIVE_CKPT_SELECT_RULE은 'legacy' | 'tiebreak' (받은 값: {ckpt_select_rule!r})")
-    use_probe_kernel = getattr(P, "ACTIVE_USE_PROBE_KERNEL", False)
     warmstart_branch_epoch = getattr(P, "ACTIVE_WARMSTART_BRANCH_EPOCH", None)
     if warmstart_branch_epoch is not None and warmstart_branch_epoch <= 0:
         raise RuntimeError("ACTIVE_WARMSTART_BRANCH_EPOCH은 1 이상이어야 합니다 "
@@ -499,13 +459,8 @@ def t1_set_params_and_config() -> SimpleNamespace:
     cfg["data"]["data_dir"] = data_dir
     cfg["data"]["seg_data_dir"] = seg_data_dir
 
-    cls_cfg = cfg.setdefault("classifier", {})
     reg_cfg = cfg.setdefault("regression", {})
-    if P.FIXED_CHARGE_PROBE_M is not None: cls_cfg["charge_probe_m"] = P.FIXED_CHARGE_PROBE_M
-    if P.FIXED_DISCHARGE_PROBE_M is not None: cls_cfg["discharge_probe_m"] = P.FIXED_DISCHARGE_PROBE_M
     if P.FIXED_SCEN_K_COUNT is not None: reg_cfg["scen_k_count"] = P.FIXED_SCEN_K_COUNT
-    charge_m = cls_cfg.get("charge_probe_m", 10)
-    discharge_m = cls_cfg.get("discharge_probe_m", 10)
     scen_k = reg_cfg.get("scen_k_count", 5)
 
     spec = get_segmenter(seg_axis, {seg_axis: axis_cfg}).get_spec()
@@ -521,14 +476,14 @@ def t1_set_params_and_config() -> SimpleNamespace:
 
     return SimpleNamespace(
         seed=seed, split_seed=split_seed, tag=tag, device=device, cfg=cfg, spec=spec,
-        charge_m=charge_m, discharge_m=discharge_m, scen_k=scen_k, beta_min=beta_min,
+        scen_k=scen_k, beta_min=beta_min,
         max_epochs_override=max_epochs_override, patience=patience,
         batch_size_override=batch_size_override, lambda_l0_override=lambda_l0_override,
         l0_warmup_epochs_override=l0_warmup_epochs_override, l0_norm_constant=l0_norm_constant,
         hi_cost_weighted_l0=hi_cost_weighted_l0, kernel_l0_scale=kernel_l0_scale, kernel_scope=kernel_scope,
         val_rmse_epsilon=val_rmse_epsilon,
         soh_bin_edges=soh_bin_edges, soh_bin_power=soh_bin_power, reg_loss=reg_loss,
-        ckpt_select_rule=ckpt_select_rule, use_probe_kernel=use_probe_kernel, warmstart_branch_epoch=warmstart_branch_epoch,
+        ckpt_select_rule=ckpt_select_rule, warmstart_branch_epoch=warmstart_branch_epoch,
     )
 
 
@@ -595,8 +550,7 @@ def t2_load_pkl_json(args: argparse.Namespace, params: SimpleNamespace) -> Simpl
     if kernel_features_pkl:
         kernel_names_by_scen, kernel_hi_counts, kernel_costs_by_scen = _apply_kernel_features(
             [train_ds, val_ds, test_ds], Path(kernel_features_pkl), params.spec,
-            combined_redundancy=combined_redundancy, use_probe_kernel=params.use_probe_kernel,
-            scope=params.kernel_scope,
+            combined_redundancy=combined_redundancy, scope=params.kernel_scope,
         )
 
     return SimpleNamespace(
@@ -613,26 +567,11 @@ def t3_build_tensor_masks(params: SimpleNamespace, data: SimpleNamespace) -> Sim
     redundancy_mask 텐서로, interaction.py의 유의성 판정을 shared_hi_mask 텐서로 만든다."""
     redundancy_mask = None
     if data.combined_redundancy is not None:
-        # 2026-09-21: 입력 레벨 nan_mask 이중 마스킹(_apply_combined_redundancy_raw)은
-        # 삭제 — forward()가 x = x_hi * nan_mask를 probe_x/scen_x 양쪽에 공유해서 쓰는데,
-        # 이 함수가 회귀 전용으로 만든 nan_mask 제로잉이 그대로 probe_x(분류기 입력)까지
-        # 오염시키고 있었다(실측: 이 로직 추가 전 run은 분류기 정확도 98.65%, 추가 후
-        # 36~67%로 붕괴). redundancy_mask(게이트 출력 강제)만으로 scen_x 쪽 정확성은
-        # 이미 완전히 보장되므로(로그 알파와 무관하게 항상 0), 입력 단은 건드리지 않는다.
+        # 게이트 출력 0-강제만 쓴다(입력 레벨 nan_mask 마스킹은 2026-09-21에 제거).
         redundancy_mask = _build_redundancy_mask(data.combined_redundancy, params.spec)
         print(f"[p1v2] combined-redundancy-json 적용: {data.combined_redundancy_json} "
-              f"(게이트 출력 0-강제만 적용 — 입력 레벨 마스킹은 분류기 오염 버그로 제거됨, "
+              f"(게이트 출력 0-강제, "
               f"{int((~redundancy_mask).sum().item())}개 (시나리오,HI) 조합 배제)")
-
-    probe_redundancy_mask = None
-    if data.combined_redundancy is not None:
-        # 2026-10-09: 분류기 전용 — removed_raw_idx_classifier(분산 기준 2순위)를
-        # 방향별로 union. redundancy_mask(회귀용, SOH상관 기준)에서 더는 파생시키지
-        # 않는다 — kernel.py가 애초에 다른 2순위로 따로 계산해 저장한 결과를 쓴다.
-        probe_redundancy_mask = _build_probe_redundancy_mask(data.combined_redundancy, params.spec)
-        n_removed = int((~probe_redundancy_mask).sum().item())
-        print(f"[p1v2] combined-redundancy-json 적용(분류기용, 분산 기준): "
-              f"{n_removed}개 (방향,HI) 조합 배제")
 
     shared_hi_mask = None
     if data.interaction_json:
@@ -651,8 +590,7 @@ def t3_build_tensor_masks(params: SimpleNamespace, data: SimpleNamespace) -> Sim
               f"({n_shared}/{len(shared_hi_mask)}개 HI -> shared_gate, "
               f"{len(shared_hi_mask) - n_shared}개 -> 기존 scen_gates)")
 
-    return SimpleNamespace(redundancy_mask=redundancy_mask, probe_redundancy_mask=probe_redundancy_mask,
-                            shared_hi_mask=shared_hi_mask)
+    return SimpleNamespace(redundancy_mask=redundancy_mask, shared_hi_mask=shared_hi_mask)
 
 
 def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace, masks: SimpleNamespace) -> SimpleNamespace:
@@ -666,8 +604,6 @@ def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace, m
     train_loader = FastTensorLoader(data.train_ds, tr_cfg["batch_size"], shuffle=True)
     val_loader = FastTensorLoader(data.val_ds, tr_cfg["batch_size"], shuffle=False)
 
-    lambda_scen = cfg.get("loss", {}).get("lambda_scen", 0.0)
-    with_probe_mlp = lambda_scen > 0
     if params.reg_loss == "hl_gauss":
         _set_hl_gauss_cfg(cfg["model"], data.train_ds.target)
     # regression_model은 cfg["model"]에 저장된 값(v4는 항상 "mlp") 그대로 쓴다 — 다른
@@ -677,14 +613,12 @@ def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace, m
     p1_model_cfg = dict(cfg["model"])
 
     model = SCRModel(
-        d_probe=cfg["model"]["d_probe"], d_head=cfg["model"]["d_head"], dropout=cfg["model"]["dropout"],
-        spec=params.spec, with_probe_mlp=with_probe_mlp, model_cfg=p1_model_cfg,
+        d_head=cfg["model"]["d_head"], dropout=cfg["model"]["dropout"],
+        spec=params.spec, model_cfg=p1_model_cfg,
         shared_hi_mask=masks.shared_hi_mask,
         kernel_hi_counts=data.kernel_hi_counts,
         kernel_hi_costs=data.kernel_costs_by_scen,
         redundancy_mask=masks.redundancy_mask,
-        probe_redundancy_mask=masks.probe_redundancy_mask,
-        with_probe_kernel=params.use_probe_kernel,
         n_gate_groups=(2 if params.warmstart_branch_epoch is not None else None),
     ).to(params.device)
     if params.warmstart_branch_epoch is not None:
@@ -699,7 +633,7 @@ def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace, m
         soh_bin_weights = _soh_bin_weights(data.train_ds.target, params.soh_bin_edges, params.soh_bin_power)
 
     loss_cfg = cfg["loss"]
-    loss_fn = SCRLoss(lambda_scen=lambda_scen, lambda_l0=loss_cfg["lambda_l0"],
+    loss_fn = SCRLoss(lambda_l0=loss_cfg["lambda_l0"],
                        l0_norm_constant=params.l0_norm_constant,
                        hi_cost_weighted=params.hi_cost_weighted_l0,
                        kernel_l0_scale=params.kernel_l0_scale,
@@ -718,15 +652,7 @@ def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace, m
 
     if params.lambda_l0_override is not None:
         loss_cfg["lambda_l0"] = params.lambda_l0_override
-        print(f"[p1v2] lambda_l0_override: {params.lambda_l0_override} (lambda_l0_auto/yaml 값 무시)")
-    elif loss_cfg.get("lambda_l0_auto", False):
-        avg_m = (params.charge_m + params.discharge_m) / 2
-        probe_scale = 10 / max(avg_m, 1)
-        scen_scale = 10 / max(params.scen_k, 1)
-        auto_lambda = round(max(1e-4, min(0.01 * math.sqrt(probe_scale * scen_scale), 0.5)), 5)
-        loss_cfg["lambda_l0"] = auto_lambda
-        print(f"[p1v2] lambda_l0_auto: charge_m={params.charge_m} discharge_m={params.discharge_m} "
-              f"scen_k={params.scen_k} -> {auto_lambda}")
+        print(f"[p1v2] lambda_l0_override: {params.lambda_l0_override} (yaml 값 무시)")
 
     epochs = params.max_epochs_override if params.max_epochs_override is not None else tr_cfg["epochs"]
     if params.max_epochs_override is not None:
@@ -767,8 +693,8 @@ def t5_define_output_paths(params: SimpleNamespace, data: SimpleNamespace, hyper
 
     log_path = output_dir / "logs" / "train_log_v2.csv"
     with open(log_path, "w", encoding="utf-8") as f:
-        f.write("epoch,lambda_l0,lambda_scen,beta,tr_rmse,tr_r2,tr_mse,tr_ce,tr_l0,"
-                 "val_rmse,val_r2,val_cls_acc,n_hi_off,gate_saturation,is_selected\n")
+        f.write("epoch,lambda_l0,beta,tr_rmse,tr_r2,tr_mse,tr_l0,"
+                 "val_rmse,val_r2,n_hi_off,gate_saturation,is_selected\n")
 
     # 2026-09-18: config.yaml/p1v2_summary.json을 여기(학습 루프 시작 전)에서도 한 번 써둔다
     # — 원래는 학습이 끝난 뒤(맨 아래)에만 썼는데, 여기서 미리 써두면
@@ -890,14 +816,13 @@ def t6_run_training_loop(params: SimpleNamespace, hyperparams: SimpleNamespace, 
         else:
             beta_now = beta_min
         loss_fn.lambda_l0 = eff_l0
-        for gate in [model.charge_probe_gate, model.discharge_probe_gate, *model.scen_gates]:
-            if gate is not None:   # direction_gate_only면 probe 게이트 없음
-                gate.BETA = beta_now
+        for gate in model.scen_gates:
+            gate.BETA = beta_now
 
         # ---- train epoch ----
         model.train()
         tr_preds, tr_targets = [], []
-        tr_mse_sum = tr_ce_sum = tr_l0_sum = 0.0
+        tr_mse_sum = tr_l0_sum = 0.0
         n_batches = 0
         for batch in train_loader:
             batch = {k: v.to(device) for k, v in batch.items()}
@@ -911,13 +836,11 @@ def t6_run_training_loop(params: SimpleNamespace, hyperparams: SimpleNamespace, 
             tr_targets.append(batch["target"].cpu())
             # epoch별 손실 항 비중 플롯(loss_curves.png)용 — 배치 평균으로 집계
             tr_mse_sum += losses["mse"].item()
-            tr_ce_sum += losses["ce"].item()
             tr_l0_sum += losses["l0"].item()
             n_batches += 1
         tr_p, tr_t = torch.cat(tr_preds).numpy(), torch.cat(tr_targets).numpy()
         tr_rmse_v, tr_r2_v = float(_rmse(tr_t, tr_p)), float(_r2(tr_t, tr_p))
         tr_mse_v = tr_mse_sum / n_batches
-        tr_ce_v = tr_ce_sum / n_batches
         tr_l0_v = tr_l0_sum / n_batches
 
         if epoch >= warmup_ep:
@@ -926,19 +849,14 @@ def t6_run_training_loop(params: SimpleNamespace, hyperparams: SimpleNamespace, 
         # ---- val epoch ----
         model.eval()
         val_preds, val_targets = [], []
-        val_cls_correct = val_cls_total = 0
         with torch.no_grad():
             for batch in val_loader:
                 batch = {k: v.to(device) for k, v in batch.items()}
                 out = model(batch)
                 val_preds.append(out["cap_pred"].cpu())
                 val_targets.append(batch["target"].cpu())
-                if model.probe_mlp is not None:
-                    val_cls_correct += int((out["level_logits"].argmax(dim=1) == batch["level"]).sum().item())
-                    val_cls_total += batch["level"].numel()
         val_p, val_t = torch.cat(val_preds).numpy(), torch.cat(val_targets).numpy()
         val_rmse_v, val_r2_v = float(_rmse(val_t, val_p)), float(_r2(val_t, val_p))
-        val_cls_acc_v = (val_cls_correct / val_cls_total) if val_cls_total > 0 else 0.0
 
         sat = _gate_saturation_fraction(model)
         n_hi_off_v = _mean_off_hi_count(model)
@@ -981,9 +899,9 @@ def t6_run_training_loop(params: SimpleNamespace, hyperparams: SimpleNamespace, 
                 no_improve += 1
 
         with open(log_path, "a", encoding="utf-8") as f:
-            f.write(f"{epoch+1},{eff_l0:.6f},{loss_fn.lambda_scen:.6f},{beta_now:.4f},"
-                    f"{tr_rmse_v:.6f},{tr_r2_v:.6f},{tr_mse_v:.6f},{tr_ce_v:.6f},{tr_l0_v:.6f},"
-                    f"{val_rmse_v:.6f},{val_r2_v:.6f},{val_cls_acc_v:.6f},{n_hi_off_v:.3f},"
+            f.write(f"{epoch+1},{eff_l0:.6f},{beta_now:.4f},"
+                    f"{tr_rmse_v:.6f},{tr_r2_v:.6f},{tr_mse_v:.6f},{tr_l0_v:.6f},"
+                    f"{val_rmse_v:.6f},{val_r2_v:.6f},{n_hi_off_v:.3f},"
                     f"{sat:.6f},{int(is_selected)}\n")
 
         if (epoch + 1) % 10 == 0 or is_selected:
@@ -1028,8 +946,6 @@ def t7_save_results(params: SimpleNamespace, data: SimpleNamespace, hyperparams:
     # 커널은 raw를 대체하지 않고 추가하므로).
     hi_cols_ref = get_hi_cols_for_seg("dis_hi")
     hi_cols_by_seg = {s: get_hi_cols_for_seg(spec.scenario_names[s]) for s in range(spec.n_scenarios)}
-    if not getattr(model, "direction_gate_only", False):   # probe 게이트가 없으면 분류용 HI 파일도 없음
-        _save_probe_masks_to_json(model, output_dir / "gates" / "classification_HIs.json", hi_cols_ref)
     _save_scen_masks_with_shared(model, output_dir / "gates" / "regression_HIs.json", hi_cols_by_seg)
     _save_effective_regression_his(model, output_dir / "gates" / "regression_effective_HIs.json", hi_cols_by_seg)
 
@@ -1046,18 +962,9 @@ def t7_save_results(params: SimpleNamespace, data: SimpleNamespace, hyperparams:
             model, output_dir / "gates" / "regression_kernel_HIs.json", kernel_cols_by_seg,
             gates=model.scen_kernel_gates,
         )
-        if model.probe_kernel_gates is not None:
-            # 2026-10-07: 분류기용 커널 후보 블록 랭킹도 같은 스키마로 저장 —
-            # scen_kernel_gates와 이름 목록(kernel_cols_by_seg)은 동일(같은 kernel.py
-            # 산출물에서 왔으므로), 게이트 파라미터만 독립(probe_kernel_gates).
-            _save_scen_masks_to_json(
-                model, output_dir / "gates" / "classification_kernel_HIs.json", kernel_cols_by_seg,
-                gates=model.probe_kernel_gates,
-            )
 
     _plot_gate_probs(
-        model, output_dir / "gates" / "gate_probs.png", hi_cols_ref,
-        params.charge_m, params.discharge_m, params.scen_k,
+        model, output_dir / "gates" / "gate_probs.png", hi_cols_ref, params.scen_k,
     )
     _plot_loss_curves(paths.log_path, output_dir / "logs" / "loss_curves.png")
 
@@ -1072,8 +979,7 @@ def t7_save_results(params: SimpleNamespace, data: SimpleNamespace, hyperparams:
         "output_dir": str(output_dir),
         "n_hi": N_HI, "exclude_stat_leak": EXCLUDE_STAT_LEAK, "exclude_dqdv_leak": EXCLUDE_DQDV_LEAK,
         "synergy_groups_json": None,  # v0~v2 그룹 게이트 스키마 하위호환용 고정 필드
-            # (model_lib/tools/visualize_results.py가 과거 run과 나란히 읽을 수 있어야 함) —
-            # v4는 kernel HI + interaction_json(shared_gate)으로 완전히 대체돼 이 트레이너
+            # (과거 run과 같은 스키마 유지) — v4는 kernel HI + interaction_json(shared_gate)으로 완전히 대체돼 이 트레이너
             # 자체는 더 이상 만들지 않는다(2026-09-24 로직 제거).
         "kernel_features_pkl": data.kernel_features_pkl,
         "combined_redundancy_json": data.combined_redundancy_json,

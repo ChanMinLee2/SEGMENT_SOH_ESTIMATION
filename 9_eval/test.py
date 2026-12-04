@@ -7,12 +7,9 @@ test split에서 평가하고, 대표 셀의 용량곡선 비교 플랏을 그�
 읽는다 — interaction_json은 p1v2_summary.json에 기록되지만, 값이 없거나 산출물을 옮긴 경우엔
 --interaction-json으로 다시 지정한다.
 
-hard/soft 라우팅: train.py는 lambda_scen>0이면 SCRModel에 probe_mlp라는
-dual-objective 분류 헤드(probe_x+direction -> level_logits)를 CE로 함께 학습한다(scr_model.py
-forward 참고) — 입력 형태가 SCREvaluator.set_classifier()와 완전히 같아 그대로 꽂힌다. 이
-스크립트는 checkpoint에 probe_mlp가 있으면 자동으로 oracle/hard/soft 전부 평가하고, 없으면
-(lambda_scen=0) oracle만 평가한다 — 분류기를 별도로 학습하는 스텝 없이도 라우팅 현실성(hard)을
-볼 수 있다.
+평가는 정답 방향으로 라우팅하는 oracle 하나다(분류기는 2026-12-04 R1에서 제거). 옛 run의
+config.yaml에 분류기·시나리오 키가 noscen 의미와 다른 값으로 남아 있으면 데이터를 읽기 전에
+레거시 오류로 멈춘다(utils/legacy_config.py).
 
 사용 예(--run-dir은 2026-09-23 재배치 이전의 기존 run 경로도 그대로 쓸 수 있다 — results/
 자체는 안 옮겼음):
@@ -36,7 +33,7 @@ CLI 경유만 없앴을 뿐).
 순수 구조 정리) — _resolve_run_and_config(run_dir/device/config.yaml/summary.json)
 -> _load_checkpoint -> _build_dataset_and_kernel(spec/데이터셋/커널 HI/
 redundancy_mask) -> _build_shared_mask(interaction.py 기반 shared_hi_mask) ->
-_build_and_load_model -> _run_evaluation(oracle/hard/soft 평가 + 플롯 전부) ->
+_build_and_load_model -> _run_evaluation(oracle 평가 + 플롯 전부) ->
 _export_for_visualize(기존 함수 재사용). train.py의 t1~t7과 동일 원칙이지만, 이
 파일은 원래부터 `_resolve_device`/`_pick_rep_cells`/`_plot_*` 등을 전부 밑줄
 접두 설명형 이름으로 모듈 최상위에 두던 기존 관례가 있어 그 관례를 그대로
@@ -81,13 +78,14 @@ except ImportError:
 import parameters as P  # noqa: E402 — 재현성/평가 파라미터 단일 소스
 from utils.io_utils import load_config  # noqa: E402
 from utils.hi_schema import get_hi_cols_for_seg  # noqa: E402
+from utils.legacy_config import check_config  # noqa: E402
 from datasets.segment_dataset import build_datasets  # noqa: E402
 from models.scr_model import SCRModel  # noqa: E402
 from evaluation.scr_evaluator import SCREvaluator  # noqa: E402
 from common.scenario import get_segmenter  # noqa: E402
 
 from train import (  # noqa: E402 (중복 구현 금지)
-    _apply_kernel_features, _build_redundancy_mask, _build_probe_redundancy_mask,
+    _apply_kernel_features, _build_redundancy_mask,
 )
 
 
@@ -125,11 +123,7 @@ class _KernelAugmentedDataset(torch.utils.data.Dataset):
     forward에서 KeyError: 'x_kernel'이 난다. segment_dataset.py/scr_evaluator.py는 건드리지
     않고(중복 구현/기존 스크립트 수정 금지), 여기서만 __getitem__에 x_kernel을 끼워 넣는
     얇은 래퍼로 우회한다. __getattr__로 나머지 속성(cell_ids/cycles/seg_names 등)은 원본
-    데이터셋에 그대로 위임 — _pick_rep_cells 등 기존 코드가 요구하는 속성 접근에 영향 없음.
-
-    2026-10-07: x_kernel_probe(분류기용 커널 후보 블록, train.py::_apply_kernel_features가
-    x_kernel과 함께 붙여둠)도 같은 방식으로 끼워 넣는다 — 있으면만 추가, 없으면
-    기존과 완전히 동일 동작(구 checkpoint/커널 미사용 run 하위호환)."""
+    데이터셋에 그대로 위임 — _pick_rep_cells 등 기존 코드가 요구하는 속성 접근에 영향 없음."""
 
     def __init__(self, base_ds):
         self._base = base_ds
@@ -140,10 +134,6 @@ class _KernelAugmentedDataset(torch.utils.data.Dataset):
     def __getitem__(self, idx):
         item = self._base[idx]
         item["x_kernel"] = self._base.x_kernel[idx]
-        if hasattr(self._base, "x_kernel_probe"):
-            item["x_kernel_probe"] = self._base.x_kernel_probe[idx]
-        if hasattr(self._base, "x_kernel_all"):  # 2026-11-05: hard/soft 라우팅용(예측 시나리오로 재선택)
-            item["x_kernel_all"] = self._base.x_kernel_all[idx]
         return item
 
     def __getattr__(self, name):
@@ -198,6 +188,7 @@ def _resolve_run_and_config(run_dir_arg: str) -> SimpleNamespace:
             f"{cfg_path} 없음 — train.py가 만든 run 디렉터리가 맞는지 확인하세요"
         )
     cfg = load_config(str(cfg_path))
+    check_config(cfg)   # 옛 분류기·시나리오 키가 noscen 의미와 다르면 여기서(데이터 로딩 전) 멈춘다
     # 데이터 경로는 이 run의 config.yaml 값을 그대로 쓴다. P.ACTIVE_DATA_DIR은 현재
     # ACTIVE_AXIS_CONFIG에서 항상 계산돼 None이 될 수 없어서, 덮어쓰면 다른 축으로 학습된
     # run을 지금 parameters.py의 축 데이터로 평가해버린다(파이프라인 안에서는 둘이 같음).
@@ -250,7 +241,6 @@ def _build_dataset_and_kernel(cfg: dict, summary: dict) -> SimpleNamespace:
     kernel_costs_by_scen = None
     combined_redundancy = None
     redundancy_mask = None
-    probe_redundancy_mask = None
     if combined_redundancy_json:
         combined_redundancy = json.loads(Path(combined_redundancy_json).read_text(encoding="utf-8"))
     if kernel_features_pkl:
@@ -258,28 +248,18 @@ def _build_dataset_and_kernel(cfg: dict, summary: dict) -> SimpleNamespace:
         _, kernel_hi_counts, kernel_costs_by_scen = _apply_kernel_features(
             [train_ds, val_ds, test_ds], Path(kernel_features_pkl), spec,
             combined_redundancy=combined_redundancy,
-            # 2026-11-05: hard/soft에서 예측 시나리오의 커널 HI를 쓰도록(False면 수정 전 동작)
-            keep_all_scen_for=(test_ds,) if getattr(P, "FIXED_EVAL_ROUTED_KERNEL", True) else (),
             scope=summary.get("kernel_scope", "own"),  # 2026-11-30: 학습 때 적용 범위 그대로
         )
-        print(f"[test_p1] hard/soft 커널 HI 블록: "
-              f"{'예측 시나리오로 재선택' if hasattr(test_ds, 'x_kernel_all') else '정답 시나리오 그대로(수정 전 동작)'}")
     if combined_redundancy is not None:
-        # 2026-09-21: 입력 레벨 nan_mask 이중 마스킹은 제거(train.py와 동일 이유
-        # — probe_x가 그 nan_mask를 공유해서 분류기 정확도를 붕괴시키는 버그였음). 학습 때와
-        # 똑같이 게이트 레벨 redundancy_mask만 적용해야 체크포인트와 아키텍처가 일치한다.
+        # 학습 때와 똑같이 게이트 레벨 redundancy_mask만 적용해야 체크포인트와 아키텍처가 일치한다.
         redundancy_mask = _build_redundancy_mask(combined_redundancy, spec)
         print(f"[test_p1] combined-redundancy-json 자동 적용(p1v2_summary.json): {combined_redundancy_json} "
               f"(게이트 출력 0-강제만 적용, {int((~redundancy_mask).sum().item())}개 (시나리오,HI) 조합 배제)")
-        # persistent=False 버퍼라 체크포인트에 안 들어가므로 학습 때와 똑같이 다시 만들어야 한다 —
-        # 빠뜨리면 학습 중 0으로 강제됐던 probe HI가 평가 때 살아나 probe_x(회귀 입력)가 오염된다.
-        probe_redundancy_mask = _build_probe_redundancy_mask(combined_redundancy, spec)
-        print(f"[test_p1] probe_redundancy_mask 적용: {int((~probe_redundancy_mask).sum().item())}개 (방향,HI) 조합 배제")
 
     return SimpleNamespace(
         spec=spec, train_ds=train_ds, val_ds=val_ds, test_ds=test_ds, norm=norm,
         kernel_hi_counts=kernel_hi_counts, kernel_costs_by_scen=kernel_costs_by_scen,
-        redundancy_mask=redundancy_mask, probe_redundancy_mask=probe_redundancy_mask,
+        redundancy_mask=redundancy_mask,
     )
 
 
@@ -310,8 +290,6 @@ def _build_shared_mask(spec, summary: dict) -> torch.Tensor | None:
 def _build_and_load_model(cfg: dict, data: SimpleNamespace, shared_hi_mask,
                            device: torch.device, ckpt: dict) -> SCRModel:
     """SCRModel을 cfg/spec/마스크 조합으로 선언하고 체크포인트 가중치를 로드한다."""
-    lambda_scen = cfg.get("loss", {}).get("lambda_scen", 0.0)
-    with_probe_mlp = lambda_scen > 0
     # regression_model은 항상 cfg["model"]의 저장값(v4는 항상 "mlp") 그대로 쓴다 — 다른
     # 아키텍처(transformer 등)는 sanity-check용으로만 쓰이던 옵션이라 여기서 오버라이드할
     # 이유가 없다. with_raw_cnn/with_raw_flat도 v4에서 항상 비활성(SCRModel이 model_cfg에서
@@ -319,13 +297,12 @@ def _build_and_load_model(cfg: dict, data: SimpleNamespace, shared_hi_mask,
     p1_model_cfg = dict(cfg["model"])
 
     model = SCRModel(
-        d_probe=cfg["model"]["d_probe"], d_head=cfg["model"]["d_head"], dropout=cfg["model"]["dropout"],
-        spec=data.spec, with_probe_mlp=with_probe_mlp, model_cfg=p1_model_cfg,
+        d_head=cfg["model"]["d_head"], dropout=cfg["model"]["dropout"],
+        spec=data.spec, model_cfg=p1_model_cfg,
         shared_hi_mask=shared_hi_mask,
         kernel_hi_counts=data.kernel_hi_counts,
         kernel_hi_costs=data.kernel_costs_by_scen,
         redundancy_mask=data.redundancy_mask,
-        probe_redundancy_mask=data.probe_redundancy_mask,
     ).to(device)
     model.load_state_dict(ckpt["model_state"], strict=True)
     model.eval()
@@ -334,8 +311,7 @@ def _build_and_load_model(cfg: dict, data: SimpleNamespace, shared_hi_mask,
 
 def _run_evaluation(model: SCRModel, device: torch.device, data: SimpleNamespace,
                      cfg: dict, run_dir: Path) -> SimpleNamespace:
-    """oracle/hard/soft 라우팅 평가를 실행하고 scatter/confusion/error-heatmap/
-    capacity-curve/HI-중요도 플롯까지 전부 저장한다."""
+    """oracle 평가를 실행하고 scatter/error-heatmap/capacity-curve/HI-중요도 플롯까지 전부 저장한다."""
     spec = data.spec
     test_ds = data.test_ds
     if hasattr(test_ds, "x_kernel"):
@@ -350,34 +326,12 @@ def _run_evaluation(model: SCRModel, device: torch.device, data: SimpleNamespace
         figures_dir=figures_dir, rep_cells=rep_cells,
     )
 
-    # model.probe_mlp는 Phase 1이 CE(lambda_scen>0)로 회귀와 함께 학습한 dual-objective
-    # 분류 헤드다(scr_model.py forward: probe_x+direction -> level_logits). 입력 형태가
-    # SCREvaluator.set_classifier()가 기대하는 [probe_x || direction] (B, N_HI+1) ->
-    # (B, n_classes)와 완전히 동일해 별도 어댑터 없이 그대로 꽂힌다 — 이게 되면
-    # hard(분류기 argmax 라우팅)/soft(확률가중 라우팅) 평가를 별도 분류기 학습
-    # 없이(구 Step 7, train_classifier.py 제거됨) 복원할 수 있다.
-    if model.probe_mlp is not None:
-        evaluator.set_classifier(model.probe_mlp)
-        modes = ("oracle", "hard", "soft")
-        print("[test_p1] model.probe_mlp를 라우팅 분류기로 사용 — oracle/hard/soft 전부 평가")
-    else:
-        modes = ("oracle",)
-        print("[test_p1] lambda_scen=0(probe_mlp 없음) — 이 체크포인트는 hard/soft 라우팅이 "
-              "불가능해 oracle만 평가합니다.")
-
-    test_modes = evaluator.evaluate_modes(test_ds, modes=modes)
-    for mode in modes:
-        print(f"[test_p1] test {mode} capacity metrics: {test_modes[mode]['capacity']}")
-        if mode != "oracle":
-            print(f"[test_p1] test {mode} classification: {test_modes[mode]['classification']}")
-        evaluator._plot_scatter(test_modes[mode]["_pred"], tag=f"test_{mode}")
-        if mode != "oracle":
-            evaluator._plot_confusion_matrix(test_modes[mode]["_pred"], tag=f"test_{mode}")
-        _plot_error_heatmaps(test_modes[mode]["_pred"], spec, figures_dir, tag=f"test_{mode}")
-    # 용량곡선(capacity_curve_*.png)은 test_scr.py와 동일한 관례로 파일명에 모드 태그가
-    # 없어 한 모드만 그릴 수 있다 — 실배포 기준(hard)이 있으면 그쪽, 없으면 oracle.
-    curve_mode = "hard" if "hard" in modes else "oracle"
-    evaluator._plot_capacity_curves(test_modes[curve_mode]["_pred"])
+    test_modes = evaluator.evaluate_oracle(test_ds)
+    pred = test_modes["oracle"]["_pred"]
+    print(f"[test_p1] test oracle capacity metrics: {test_modes['oracle']['capacity']}")
+    evaluator._plot_scatter(pred, tag="test_oracle")
+    _plot_error_heatmaps(pred, spec, figures_dir, tag="test_oracle")
+    evaluator._plot_capacity_curves(pred)
     _plot_hi_importance_ranking(run_dir, figures_dir, spec)
     print(f"[test_p1] 저장: {figures_dir}")
 
@@ -641,12 +595,8 @@ def _plot_hi_importance_ranking(run_dir: Path, figures_dir: Path, spec) -> None:
 
 
 def _export_for_visualize(run_dir: Path, evaluator: SCREvaluator, test_modes: dict, spec) -> None:
-    """visualize_results.py의 RunBundle(__init__에서 metrics/predictions/routing을
-    무조건 다 읽음)이 phase1_lab run_dir을 로드할 수 있도록, test_scr.py Phase2 run이
-    남기는 것과 같은 스키마로 세 파일을 추가 저장한다. checkpoints/*.pt, config.yaml,
-    scenario_spec.json, gates/*.json은 train.py가 이미 저장해두므로 손댈 필요
-    없음 — 여기서 부족한 세 파일만 채운다(RunBundle/_plot_capacity_curve_comparison 코드는
-    무수정)."""
+    """metrics/metrics.json, predictions/test_predictions.csv, routing/routing_table.csv를 저장한다.
+    checkpoints/*.pt, config.yaml, scenario_spec.json, gates/*.json은 train.py가 이미 저장해둔다."""
     pred = test_modes["oracle"]["_pred"]
 
     metrics_dir = run_dir / "metrics"
@@ -672,14 +622,6 @@ def _export_for_visualize(run_dir: Path, evaluator: SCREvaluator, test_modes: di
                             soh_true, soh_pred, soh_true * cap_init, soh_pred * cap_init])
 
     _write_predictions_csv(predictions_dir / "test_predictions.csv", pred)
-    # 2026-09-13: oracle 외 모드(hard/soft)도 별도 CSV로 저장 -- 지금까지 hard/soft
-    # per-segment 예측은 그 자리에서 PNG(error_heatmap/capacity_curve)만 그리고
-    # 값 자체는 저장 안 해서, 나중에(Fig5/6 재구성 때) 스타일을 다시 맞추려 해도
-    # 원본 수치에 접근할 방법이 없었다 -- 이후 실험은 재평가 없이 바로 재사용 가능.
-    for m in test_modes:
-        if m == "oracle":
-            continue
-        _write_predictions_csv(predictions_dir / f"test_predictions_{m}.csv", test_modes[m]["_pred"])
 
     routing_dir = run_dir / "routing"
     routing_dir.mkdir(parents=True, exist_ok=True)
@@ -687,9 +629,6 @@ def _export_for_visualize(run_dir: Path, evaluator: SCREvaluator, test_modes: di
     _suffix = f"_{_ref_seg}"
     hi_names = [n[: -len(_suffix)] if n.endswith(_suffix) else n
                 for n in get_hi_cols_for_seg(_ref_seg)]
-    # direction_gate_only(2026-12-04)면 probe 게이트가 없어 classification_HIs.json도 없다 → probe 행 생략
-    _cls_path = run_dir / "gates" / "classification_HIs.json"
-    probe_json = json.loads(_cls_path.read_text(encoding="utf-8")) if _cls_path.exists() else None
     scen_json = json.loads((run_dir / "gates" / "regression_HIs.json").read_text(encoding="utf-8"))
     with open(routing_dir / "routing_table.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
@@ -702,13 +641,11 @@ def _export_for_visualize(run_dir: Path, evaluator: SCREvaluator, test_modes: di
                     mask[idx] = "1"
             w.writerow([name] + mask)
 
-        if probe_json is not None:
-            _row("probe", probe_json.get("charge_ranked", []), probe_json.get("charge_probs", []))
         for s in range(spec.n_scenarios):
             _row(scen_json.get(f"seg_{s}_seg_name", f"seg_{s}"),
                  scen_json.get(f"seg_{s}_ranked", []), scen_json.get(f"seg_{s}_probs", []))
 
-    print(f"[test_p1] visualize_results.py용 파일 저장: {metrics_dir}, {predictions_dir}, {routing_dir}")
+    print(f"[test_p1] 평가 파일 저장: {metrics_dir}, {predictions_dir}, {routing_dir}")
 
 
 if __name__ == "__main__":

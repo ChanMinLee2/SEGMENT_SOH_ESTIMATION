@@ -2,8 +2,7 @@
 model_lib/utils/gate_io.py — SCRModel 게이트 확률 JSON 저장/로드.
 
 2026-09-24: model_lib/legacy/train_scr.py(Stage0, 삭제됨)에서 v4가 실제로 계속 쓰는
-함수들만 옮겨온 것 — 8_train/train.py(저장)와 model_lib/tools/visualize_results.py
-(synergy 그룹 ID 로드)가 여기서 import한다. train_scr.py의 나머지(--phase 1/2 CLI,
+함수들만 옮겨온 것 — 8_train/train.py(저장)가 여기서 import한다. train_scr.py의 나머지(--phase 1/2 CLI,
 Stage0 학습 루프 등)는 git 히스토리에만 남아있다.
 
 2026-10-02: 시각화 함수 `_plot_gate_probs`는 8_train/plot.py로 옮겼다 — 이 파일은
@@ -61,27 +60,6 @@ def _ranked_indices(gate) -> tuple[list[int], list[float]]:
     return sorted_idx, sorted_prob
 
 
-def _save_probe_masks_to_json(
-    model: SCRModel,
-    json_path: Path,
-    hi_cols_ref: list[str],
-) -> None:
-    """Phase 1: charge/discharge probe gate_prob 전체 랭킹을 저장."""
-    ch_ranked,  ch_probs  = _ranked_indices(model.charge_probe_gate)
-    dis_ranked, dis_probs = _ranked_indices(model.discharge_probe_gate)
-    out = {
-        "charge_ranked":    ch_ranked,
-        "charge_names":     [hi_cols_ref[i] for i in ch_ranked],
-        "charge_probs":     ch_probs,
-        "discharge_ranked": dis_ranked,
-        "discharge_names":  [hi_cols_ref[i] for i in dis_ranked],
-        "discharge_probs":  dis_probs,
-    }
-    json_path.parent.mkdir(parents=True, exist_ok=True)
-    json_path.write_text(json.dumps(out, indent=2, ensure_ascii=False))
-    print(f"[train] Saved probe HI ranking → {json_path}  (charge/discharge 각 {len(ch_ranked)}개 랭킹)")
-
-
 def _save_scen_masks_to_json(
     model: SCRModel,
     json_path: Path,
@@ -113,12 +91,10 @@ def _save_effective_regression_his(
     json_path: Path,
     hi_cols_by_seg: dict[int, list[str]],
 ) -> None:
-    """시나리오별로 회귀 입력에 실제로 들어가는 raw HI(probe/scen/union 모드 반영)를 저장.
-    regression_HIs.json은 scen 게이트만 보므로, probe가 회귀에 섞이는 모드에선 이 파일이 실제 부분집합이다."""
+    """방향(시나리오)별로 회귀 입력에 실제로 들어가는 raw HI(평가 모드 게이트 z>0)를 저장.
+    mode는 옛 파일과 같은 스키마를 유지하려고 항상 "direction"."""
     eff = model.regression_effective_masks().detach().cpu()
-    mode = ("direction" if getattr(model, "direction_gate_only", False)
-            else "union" if model.probe_union_into_scen
-            else "scen_only" if model.drop_probe_from_regression else "concat")
+    mode = "direction"
     out = {"mode": mode}
     for s in range(model.n_scenarios):
         idx = eff[s].nonzero(as_tuple=False).squeeze(1).tolist()

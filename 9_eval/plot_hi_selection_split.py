@@ -9,11 +9,9 @@
 이므로, 이 스크립트는 최종 선택 체크포인트(checkpoints/best_by_saturation.pt)의 log_alpha를
 직접 읽어 판정한다(재학습 없음, torch 필요).
 
-회귀 입력(방향 s) = S_s · RM_s
-S=방향 게이트(공유 HI는 shared_gate), RM=회귀 배제 마스크(removed_raw_idx).
-배제 마스크가 학습에 실제로 적용됐는지는 summary 경로만으로 알 수 없어서(배제 끔 run도 경로가
-남음), 두 가정(적용/미적용)으로 회귀 입력을 계산해 gates/regression_effective_HIs.json과
-정확히 일치하는 쪽을 택한다. 둘 다 안 맞으면 경고하고 effective json을 정답으로 쓴다.
+회귀 입력(방향 s) = S_s  (S=방향 게이트, 공유 HI는 shared_gate).
+게이트 판정 결과를 gates/regression_effective_HIs.json과 대조하고, 안 맞으면 경고하고 effective
+json을 정답으로 쓴다(게이트는 열렸는데 회귀 입력에 없는 칸은 "막힘"으로 표시).
 
 출력(<run-dir>/gates/):
   hi_selection_regression.png  — HI × 방향, 셀마다 열림/배제/닫힘
@@ -49,7 +47,7 @@ CAT_COLORS = {"stat": "#1f77b4", "diff": "#d9600b", "lfp": "#2b8a2b", "morph": "
 # 셀 상태 → (색, 설명)
 STATE = {
     "open":  ("#1d6b5f", "방향 게이트 열림"),
-    "excl":  ("#d9d9d9", "게이트는 열림, 배제로 막힘"),
+    "excl":  ("#d9d9d9", "게이트는 열림, 회귀 입력엔 없음"),
     "off":   ("#f7f7f7", "닫힘"),
 }
 
@@ -100,42 +98,15 @@ def _load(run_dir: Path) -> dict:
         else:
             S.append(is_open(sd[f"scen_gates.{s}.log_alpha"]))
 
-    # 배제 마스크(적용됐을 때의 모양)
-    RM = [[True] * n_hi for _ in range(n_s)]
-    summ = json.loads((run_dir / "p1v2_summary.json").read_text(encoding="utf-8"))
-    cr_path = summ.get("combined_redundancy_json") or ""
-    have_cr = bool(cr_path) and Path(cr_path).exists()
-    cr_thr = None
-    if have_cr:
-        cr = json.loads(Path(cr_path).read_text(encoding="utf-8"))
-        cr_thr = cr.get("threshold")
-        by = cr.get("by_scenario", cr)
-        for nm, info in by.items():
-            if nm not in seg_names:
-                continue
-            s = seg_names.index(nm)
-            for i in info.get("removed_raw_idx", []):
-                RM[s][i] = False
-
-    def compose(applied: bool):
-        return [[S[s][i] and (RM[s][i] or not applied) for i in range(n_hi)] for s in range(n_s)]
-
     truth = None
     if eff is not None:
         truth = [set(eff[f"seg_{s}_active"]) for s in range(n_s)]
-    applied = None
-    for cand in ([True, False] if have_cr else [False]):
-        E = compose(cand)
-        if truth is None or all({i for i in range(n_hi) if E[s][i]} == truth[s] for s in range(n_s)):
-            applied = cand
-            break
-    if applied is None:
-        print("[plot] 경고: 게이트 합성 결과가 regression_effective_HIs.json과 일치하지 않음 — "
+    match = truth is None or all({i for i in range(n_hi) if S[s][i]} == truth[s] for s in range(n_s))
+    if not match:
+        print("[plot] 경고: 게이트 판정 결과가 regression_effective_HIs.json과 일치하지 않음 — "
               "effective json을 회귀 입력의 정답으로 사용")
-    return dict(names=names, seg_names=seg_names, n_s=n_s, n_hi=n_hi, S=S,
-                RM=RM, applied=bool(applied), match=applied is not None, truth=truth,
-                shared=shared, run=run_dir.name, sel_epoch=ck.get("epoch"), cr_thr=cr_thr,
-                n_removed=sum(not v for row in RM for v in row))
+    return dict(names=names, seg_names=seg_names, n_s=n_s, n_hi=n_hi, S=S, match=match, truth=truth,
+                shared=shared, run=run_dir.name, sel_epoch=ck.get("epoch"))
 
 
 def _row_order(names: list[str]) -> list[int]:
@@ -166,14 +137,13 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     names, n_s, n_hi = D["names"], D["n_s"], D["n_hi"]
     order = _row_order(names)
-    applied = D["applied"]
 
     # 회귀 셀 상태
     reg_state = [[None] * n_s for _ in range(n_hi)]
     for s in range(n_s):
         for i in range(n_hi):
             s_raw = D["S"][s][i]
-            used = s_raw and (D["RM"][s][i] or not applied)
+            used = s_raw
             if D["truth"] is not None and not D["match"]:
                 used = i in D["truth"][s]
             reg_state[i][s] = "open" if used else ("excl" if s_raw else "off")
@@ -210,27 +180,23 @@ def main() -> None:
         ax.tick_params(length=0)
         ax.set_title(title, fontsize=9.5, fontweight="bold", pad=22)
 
-    if applied and D["n_removed"] > 0:
-        mask_txt = f"결합 배제 {D['cr_thr']}"
-    else:
-        mask_txt = "결합 배제 없음" + (f" (임계 {D['cr_thr']})" if applied else "")
-        applied = False  # 막힌 칸이 없으니 범례에서도 뺀다
     h = max(7.0, n_hi * 0.15)
 
     # ---- 회귀 선택
     counts_r = [sum(reg_state[i][s] == "open" for i in range(n_hi)) for s in range(n_s)]
     fig, ax = plt.subplots(figsize=(1.0 * n_s + 2.6, h))
     draw(ax, reg_state, [f"{n}\n{c}" for n, c in zip(D["seg_names"], counts_r)], "회귀기 입력 HI")
-    keys = ["open"] + (["excl"] if applied else []) + ["off"]
+    has_excl = any(reg_state[i][s] == "excl" for i in range(n_hi) for s in range(n_s))
+    keys = ["open"] + (["excl"] if has_excl else []) + ["off"]
     fig.legend(handles=[Patch(facecolor=STATE[k][0], edgecolor="#999", label=STATE[k][1]) for k in keys],
                loc="upper center", ncol=3, fontsize=7, bbox_to_anchor=(0.5, 1.02), frameon=False)
-    fig.suptitle(f"회귀 선택 · {D['run']} · {mask_txt} · † 공유 게이트",
+    fig.suptitle(f"회귀 선택 · {D['run']} · † 공유 게이트",
                  fontsize=8, y=1.05)
     fig.savefig(out_dir / "hi_selection_regression.png", dpi=150, bbox_inches="tight")
     plt.close(fig)
 
     summary = {
-        "run": D["run"], "selected_epoch": D["sel_epoch"], "mask_applied": applied, "mask_label": mask_txt,
+        "run": D["run"], "selected_epoch": D["sel_epoch"],
         "matches_effective_json": D["match"], "open_rule": "log_alpha > logit(1/12)",
         "regression": {D["seg_names"][s]: [names[i] for i in range(n_hi) if reg_state[i][s] == "open"]
                        for s in range(n_s)},
@@ -240,7 +206,7 @@ def main() -> None:
     }
     (out_dir / "hi_selection_split.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"[plot] 저장: {out_dir / 'hi_selection_regression.png'} "
-          f"({mask_txt}, effective json 일치={D['match']})")
+          f"(effective json 일치={D['match']})")
     print("  회귀 입력: " + ", ".join(f"{n} {c}" for n, c in zip(D["seg_names"], counts_r)))
 
 

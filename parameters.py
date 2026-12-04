@@ -22,8 +22,8 @@ from common.scenario.q_frac_ref import calib_path_tag, n2_path_tag, offset_path_
 # ── 스텝 범위 ────────────────────────────────────────────────────────────
 ACTIVE_FROM_STEP = 5                    # 파이프라인 시작 스텝 번호(1~9) — Step 4 데이터는
                                          # 이미 추출돼 있어(ACTIVE_DATA_DIR/ACTIVE_SEG_DATA_DIR
-                                         # 경로 존재 확인) 5부터 시작, interaction/synergy/
-                                         # kernel은 중복이더라도 이번 run_dir에 새로 생성
+                                         # 경로 존재 확인) 5부터 시작, interaction/synergy는
+                                         # 중복이더라도 이번 run_dir에 새로 생성
 
 # ── 실행 환경 ────────────────────────────────────────────────────────────
 ACTIVE_WORKERS = 8                      # Step 1~5 데이터 처리 병렬 프로세스 수 상한
@@ -32,11 +32,8 @@ ACTIVE_DATASET = "all"                  # Step 1~2 대상: mit|hust|tju|calce|al
 FIXED_DATASET_GROUP = "lfp"             # Step 4 데이터셋 그룹: lfp|ncm|all
 FIXED_CANONICAL_DATASETS = ["MIT", "HUST"]  # Step 5~9에서 실제 로드할 데이터셋 목록
 
-# ── 커널/다중공선성 파이프라인 설정(Step 5~8 산출물, Step 9가 소비) ───────
-ACTIVE_KERNEL_FEATURES_PKL = ""         # kernel.py 산출물 경로. ""=커널 HI 안 씀(2026-12-01 기본, K 매트릭스
-                                         # 결론으로 커널 제거). None=자동탐색(None은 레거시 pkl로 폴백하니 끌 때는 "")
+# ── 상호작용/시너지 파이프라인 설정(Step 5~6 산출물, Step 8~9가 소비) ───────
 ACTIVE_INTERACTION_JSON = ""            # interaction.py 산출물 경로. ""=공유 게이트 안 씀(2026-12-04 기본, 방향별 게이트만). None=자동탐색
-ACTIVE_COMBINED_REDUNDANCY_JSON = ""    # 결합 다중공선성 배제 결과 경로. ""=배제 안 함(2026-12-01 기본). None=자동탐색
 ACTIVE_MAX_GROUP_SIZE = 4               # 시너지 그룹 최대 크기(HI 개수)
 ACTIVE_SYNERGY_REDUNDANCY_THRESHOLD = 0.9  # 다중공선성 판정 상관계수 임계값(0~1)
 
@@ -59,17 +56,13 @@ FIXED_HL_SIGMA_RATIO = 0.75             # hl_gauss 정답 분포 sigma = 칸 폭
 FIXED_HL_RANGE_MARGIN = (0.05, 0.03)    # 칸 범위 = [train 최소 SOH − 앞값, train 최대 SOH + 뒷값]
 ACTIVE_BATCH_SIZE = None               # 배치 크기. None=yaml 기본값(2048)
 ACTIVE_HI_COST_WEIGHTED_L0 = False      # L0 페널티에 HI 카테고리별 비용 가중 적용 여부
-FIXED_KERNEL_L0_SCALE = 1.0             # 회귀 커널 게이트 L0 배율. 1.0=기본, 0.0=커널 압력 없음(9/11 재현용)
-FIXED_KERNEL_SCOPE = "own"              # 회귀 커널 적용 범위. "own"=자기 시나리오 커널만(기본),
-                                         # "cross"=전 시나리오 커널을 모든 행에 계산해 시나리오마다 전부 후보로(9/11 방식)
 ACTIVE_WARMSTART_BRANCH_EPOCH = None    # 웜스타트 분기 커리큘럼 — None=비활성(기본,
                                          # scen_gates=시나리오별 n개로 바로 학습). 정수
                                          # T를 주면 epoch<T 동안 scen_gates가 방향별
                                          # 공유 게이트 2개(충전 3개 시나리오가 1개,
                                          # 방전 3개가 다른 1개를 공유)로 학습되다가
                                          # epoch==T에 시나리오별 n개로 분기함.
-                                         # kernel_features_pkl/interaction_json과
-                                         # 함께 사용 가능.
+                                         # interaction_json과 함께 사용 가능.
 ACTIVE_LAMBDA_L0_OVERRIDE = 0.000237    # L0 페널티 가중치 고정값. None=yaml/auto 계산
 ACTIVE_SOC_REF_TO_REGRESSION = False    # True면 cap_head(회귀) 입력에 q_ref(참조용량,
                                          # q_frac 분모로 쓰인 z-scored 값) 스칼라 1칸을
@@ -151,7 +144,7 @@ def _qfref_axis_tag(axis_cfg: dict) -> str:
 # 경로. 하드코딩 문자열이 아니라 위 ACTIVE_AXIS_CONFIG 자체에서 계산 — 축을 바꿀 때마다
 # 손으로 태그를 다시 조립할 필요 없음(ACTIVE_AXIS_CONFIG가 캐노니컬 조합이면 자동으로
 # FIXED_CANONICAL_DATA_DIR/FIXED_CANONICAL_SEG_DATA_DIR과 동일한 경로가 나옴).
-# Step 5~9(interaction/synergy/kernel/train/test) 전부 이 값을 공통으로 읽어서 같은
+# Step 5~9(interaction/synergy/train/test) 전부 이 값을 공통으로 읽어서 같은
 # 데이터를 보도록 맞춰져 있음(2026-10-10).
 _ACTIVE_AXIS_DIR = DATA_4_HI_ROOT / "q_frac_ref" / _qfref_axis_tag(ACTIVE_AXIS_CONFIG)
 ACTIVE_DATA_DIR = str(_ACTIVE_AXIS_DIR / "cycle").replace("\\", "/")
@@ -204,18 +197,6 @@ FIXED_SYNERGY_SHUFFLE_FROM = None       # v-ctrl 무작위 대조군 전용 참�
                                          # None=일반 그리디 알고리즘 모드(정식 레시피)
 FIXED_SYNERGY_PLOT_MIN_EDGE_CORR = 0.5  # 그룹 구조 시각화에 그릴 간선의 최소 |상관계수|
 
-# ── Step 7(커널 HI 피처 생성) ────────────────────────────────────────────
-FIXED_KERNEL_SYNERGY_GROUPS_JSON = None # synergy.py 산출물 경로. None=자동탐색
-FIXED_KERNEL_ALPHA = 1.0                # Ridge 회귀 정규화 강도
-FIXED_KERNEL_GAMMA = None               # RBF 커널 폭. None=sklearn 기본(1/n_features)
-FIXED_KERNEL_N_COMPONENTS = 100         # Nystroem 근사 랜드마크 포인트 수
-FIXED_KERNEL_MAX_FEATURES = None        # 시나리오당 최대 커널 HI 개수. None=무제한
-FIXED_MIN_RAW_PARTIAL_CORR = 0.1        # 커널 HI가 "진짜 비선형 시너지"로 인정받기
-                                         # 위한 최소 편상관계수 문턱(0~1)
-FIXED_COMBINED_REDUNDANCY_THRESHOLD = 0.95  # raw+kernel 결합 다중공선성 판정
-                                         # 상관계수 임계값(0~1)
-FIXED_KERNEL_TAG = None                 # 산출물 태그. None=ACTIVE_P1_TAG에서 자동 파생
-
 # ── Step 8(SCR Phase 1 학습) ─────────────────────────────────────────────
 FIXED_TRAIN_CYCLE_FRAC = None           # 학습에 쓸 사이클 비율(0~1). None=1.0(전체)
 FIXED_BETA_MIN = None                   # L0 게이트 온도(temperature) 최소값.
@@ -231,12 +212,8 @@ FIXED_VAL_RMSE_EPSILON = 0.00005        # 체크포인트 선택 시 val_rmse �
 FIXED_DEVICE = None                     # 연산 장치. None=auto(cuda 우선) — Step 8/9 공용
 FIXED_SCEN_K_COUNT = None               # 시나리오별 회귀 게이트 top-k 오버라이드.
                                          # None=cfg 기본값(25)
-# kernel_features_pkl/interaction_json을 둘 다 못 찾았을 때(Step 5~7을 건너뛴 경우)
+# interaction_json을 못 찾았을 때(ACTIVE_INTERACTION_JSON=None이고 Step 5를 건너뛴 경우)
 # 쓰는 최종 폴백 — 리팩토링 이전 레거시 고정 산출물.
-FIXED_LEGACY_V4_KERNEL_FEATURES_PKL = (
-    "legacy_results/experiments/phase1_lab/results/"
-    "kernel_group_features_k25_full_N2_kernel_v3.pkl"
-)
 FIXED_LEGACY_V4_INTERACTION_JSON = (
     "legacy_results/experiments/phase1_lab/results/"
     "hi_scenario_interaction_k25_full_N2.json"
@@ -245,9 +222,6 @@ FIXED_LEGACY_V4_INTERACTION_JSON = (
 # ── Step 9(평가) ──────────────────────────────────────────────────────────
 FIXED_TEST_CHECKPOINT_OVERRIDE = None   # 평가에 쓸 체크포인트 경로 수동 오버라이드.
                                          # None=<run-dir>/checkpoints/best_by_saturation.pt
-FIXED_EVAL_ROUTED_KERNEL = True         # hard/soft 평가에서 커널 HI 블록을 예측 시나리오로 다시 고름
-                                         # (2026-11-05 누수 수정). False=수정 전 동작(정답 시나리오
-                                         # 커널 HI 사용) — 어블레이션 재현용
 
 # ── 데이터 변형(Step 2 전용) ──────────────────────────────────────────────
 FIXED_SKIP_SHAPE = False                # 형상 이상치 필터 비활성화 여부
@@ -265,7 +239,7 @@ FIXED_STEP4_DIAG_MAXDEV_THRESH = {"discharge": 0.40, "charge": 0.25}  # 최대�
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# Step 5~9(interaction.py/synergy.py/kernel.py/train.py) 공통 모델/학습 설정
+# Step 5~9(interaction.py/synergy.py/train.py) 공통 모델/학습 설정
 # ═══════════════════════════════════════════════════════════════════════════
 # scenario.axis/axis_config·data.data_dir/seg_data_dir은 위 FIXED_SEG_AXIS/
 # ACTIVE_AXIS_CONFIG/FIXED_CANONICAL_DATA_DIR/SEG_DATA_DIR을 그대로 참조한다

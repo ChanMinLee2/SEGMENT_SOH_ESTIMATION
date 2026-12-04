@@ -11,8 +11,8 @@ Stage1(체크포인트 선택 기준 변경) + Stage2(temperature annealing)를 
 
 2026-10-02: main()을 단일 책임 원칙에 따라 7개 서브함수로 분리했다(동작 변화
 없는 순수 구조 정리) — t1_set_params_and_config(파라미터/컨피그) ->
-t2_load_pkl_json(output_dir 확정 + kernel/interaction 경로 resolve + 데이터셋/
-pkl/json 로드) -> t3_build_tensor_masks(redundancy_mask/shared_hi_mask) ->
+t2_load_pkl_json(output_dir 확정 + interaction 경로 resolve + 데이터셋/
+json 로드) -> t3_build_tensor_masks(shared_hi_mask) ->
 t4_build_model_and_hparams(로더/SCRModel/SCRLoss/L0 스케줄러/optimizer) ->
 t5_define_output_paths(gates/logs 디렉터리 + config.yaml + 초기 summary) ->
 t6_run_training_loop(에폭 반복) -> t7_save_results(최종 체크포인트 복원 +
@@ -25,7 +25,6 @@ import argparse
 import copy
 import json
 import math
-import pickle
 import sys
 import time
 from datetime import datetime
@@ -65,7 +64,7 @@ from utils.gate_io import (  # noqa: E402
     _save_scen_masks_to_json, _save_effective_regression_his,
 )
 # 시각화는 전부 8_train/plot.py(이 폴더 로컬, 2026-10-02에 _plot_gate_probs를
-# gate_io.py에서 이쪽으로 이동 — 6_synergy/plot.py·7_kernel/plot.py와 동일 관례).
+# gate_io.py에서 이쪽으로 이동).
 from plot import _plot_loss_curves, _plot_gate_probs  # noqa: E402
 import parameters as P  # noqa: E402 — 축 설정 단일 소스(P.ACTIVE_AXIS_CONFIG)
 
@@ -77,43 +76,18 @@ RESULTS_DIR = PROJECT_ROOT / "model_lib" / "results" / "p1v2_runs"
 
 def _parse_args() -> argparse.Namespace:
     # 2026-10-02: --output-dir 하나만 남기고 전부 제거 — 나머지는 이미 parameters.py가
-    # 단일 소스인 값의 CLI 통로였을 뿐이다(hi_correlation.py/interaction.py/synergy.py/
-    # kernel.py 정리와 동일 원칙). --output-dir만 예외인 이유, kernel-features-pkl/
-    # combined-redundancy-json/interaction-json 해석이 바뀐 이유는 모듈 docstring 참고.
+    # 단일 소스인 값의 CLI 통로였을 뿐이다(hi_correlation.py/interaction.py/synergy.py
+    # 정리와 동일 원칙).
     p = argparse.ArgumentParser(description="Phase1 v2 — 체크포인트 기준 변경 + temperature annealing")
     p.add_argument("--output-dir", default=None, dest="output_dir",
                    help="run 산출물(gates/checkpoints/logs/config.yaml 등)을 저장할 폴더를 "
                         "직접 지정 — 주어지면 이 경로를 그대로 쓰고, RESULTS_DIR 밑에 "
                         "{timestamp}_p1v2_{tag}_seed{seed} 폴더를 새로 만들지 않는다. "
-                        "run_pipeline.py가 Step 6~9(상호작용/시너지/커널/평가) 산출물과 같은 "
-                        "폴더에 학습 결과를 모으려고 씀 — kernel-features-pkl/interaction-json "
+                        "run_pipeline.py가 Step 5~9 산출물과 같은 "
+                        "폴더에 학습 결과를 모으려고 씀 — interaction-json "
                         "자동탐색도 이 폴더를 기준으로 한다(모듈 docstring 참고). 단독 실행 시 "
                         "기본(미지정)이면 기존과 100%% 동일하게 타임스탬프 폴더를 새로 만든다.")
     return p.parse_args()
-
-
-def _resolve_kernel_paths(
-    kernel_features_pkl: str | None, combined_redundancy_json: str | None,
-    kernel_pkl_out: Path, kernel_redundancy_out: Path, default_pkl: str,
-) -> tuple[str, str | None]:
-    """run_pipeline.py의 동명 함수와 동일 로직(2026-10-02 이식, 원래는 run_pipeline.py에만
-    있어서 train.py 단독 실행 시 이 fallback이 적용되지 않았었다 — 모듈 docstring 참고).
-    parameters.py 값이 명시적으로 주어지면 최우선, 없으면 자동 경로(이번 run의 output_dir
-    안, Step 6~7이 방금/이전에 만든 파일)가 실존하면 그걸, 그것도 없으면 default_pkl(v4
-    정식 고정 경로)로 최종 fallback한다."""
-    if kernel_features_pkl is not None:
-        resolved_pkl = kernel_features_pkl
-    elif kernel_pkl_out.exists():
-        resolved_pkl = str(kernel_pkl_out)
-    else:
-        resolved_pkl = default_pkl
-    if combined_redundancy_json is not None:
-        resolved_redundancy = combined_redundancy_json
-    elif kernel_redundancy_out.exists():
-        resolved_redundancy = str(kernel_redundancy_out)
-    else:
-        resolved_redundancy = None
-    return resolved_pkl, resolved_redundancy
 
 
 def _resolve_interaction_path(
@@ -131,8 +105,8 @@ def _resolve_interaction_path(
     return default_json
 
 
-def _kernel_source(resolved: str | None, explicit: str | None, auto_path: Path) -> str:
-    """resolved 값이 _resolve_kernel_paths/_resolve_interaction_path의 3단 우선순위 중
+def _path_source(resolved: str | None, explicit: str | None, auto_path: Path) -> str:
+    """resolved 값이 _resolve_interaction_path의 3단 우선순위 중
     어디서 나왔는지 콘솔 출력용으로 되짚는다(2026-10-02 신설) — 새 상태를 따로 들고
     다니지 않고 resolved를 auto_path 문자열과 직접 비교해서 판별."""
     if explicit is not None:
@@ -148,162 +122,9 @@ def _resolve_device(s: str) -> torch.device:
     return torch.device(s)
 
 
-def _apply_kernel_features(
-    datasets: list, pkl_path: Path, spec, combined_redundancy: dict | None = None,
-    keep_all_scen_for: tuple = (), scope: str = "own",
-) -> tuple[dict[int, list[str]], list[int], dict[int, list[float]]]:
-    """kernel.py 산출물을 로드해 각 dataset에 x_kernel(정규화된
-    RBF 커널 융합값)을 새로 붙인다 — x_hi(raw HI)는 건드리지 않는다(v2: 대체가 아니라
-    추가). FastTensorLoader가 ds.x_kernel 존재 여부를 보고 자동으로 배치에 포함시킨다
-    (datasets/segment_dataset.py 참고).
-
-    combined_redundancy: kernel.py의 3차(결합 raw+kernel, 시나리오별)
-    다중공선성 배제 결과 dict({seg_name: {"removed_kernel_names": [...], ...}}, 요구사항2,
-    --combined-redundancy-json). 주어지면 그 시나리오의 로컬 목록에서 해당 커널을 아예
-    제외한다(그만큼 K_s가 줄어듦 — raw HI 쪽 배제는 이 함수가 아니라 _build_redundancy_mask()가
-    만드는 게이트 레벨 redundancy_mask가 담당, 2026-09-21부터 입력 레벨 nan_mask 이중
-    마스킹은 분류기 오염 버그로 제거됨).
-
-    train으로만 fit된 모델을 val/test에도 그대로 적용(predict만)하고, 정규화도 train
-    mean/std를 val/test에 그대로 적용(fit 안 함)하므로 누수는 없다.
-    반환값이 v1(위 커밋 이전)과 다르다 — (시나리오별 이름 목록 dict, 시나리오별 개수
-    리스트, 시나리오별 L0 비용 목록 dict) 3-튜플. 호출자는 둘째를 SCRModel(kernel_hi_counts=...)
-    로, 첫째를 게이트 JSON 저장(gates/regression_kernel_HIs.json)에, 셋째를
-    SCRModel(kernel_hi_costs=...)로 넘겨 scr_loss.py의 커널 L0 페널티에 쓴다.
-
-    2026-09-18(L0 비용 가중치 추가): 각 커널 HI의 비용은 그 커널을 만든 멤버 raw HI들의
-    카테고리 비용(hi_schema.CATEGORY_COSTS)의 평균이다 — kernel.py가
-    pkl 저장 시점에 f["cost"]로 미리 계산해둔 값을 그대로 읽는다(구 pkl 호환: 없으면 1.0).
-
-    2026-11-05: keep_all_scen_for에 든 dataset은 시나리오별 커널 후보 전체
-    (N, n_scenarios, max_k)를 ds.x_kernel_all로도 남긴다.
-
-    2026-11-30(scope="cross", K12~K14): 9/11 방식 재현. 결합 배제를 통과한 전 시나리오
-    커널(K개)을 모든 행에 계산해 한 줄로 붙이고, 시나리오마다 K개 전부를 게이트 후보로 둔다
-    (kernel_hi_counts = [K] * n_scenarios). 정규화는 9/11처럼 train 전체 행(전 시나리오
-    pooled) 예측값의 mean/std. 행마다 커널 값이 시나리오와 무관하게 같으므로 x_kernel_all은
-    같은 값을 시나리오 축으로 복제한 것이고, 라우팅 평가 코드는 그대로 쓴다.
-    datasets[0]은 train이어야 한다(호출 두 곳 모두 [train, val, test]).
-    """
-    if scope not in ("own", "cross"):
-        raise RuntimeError(f"FIXED_KERNEL_SCOPE은 'own' | 'cross' (받은 값: {scope!r})")
-    with open(pkl_path, "rb") as fh:
-        artifact = pickle.load(fh)
-
-    features = artifact["features"]
-    seg_name_to_idx = {n: i for i, n in enumerate(spec.scenario_names)}
-
-    removed_kernel_by_scen: dict[str, set] = {}
-    if combined_redundancy:
-        for seg_name, info in combined_redundancy.get("by_scenario", combined_redundancy).items():
-            removed_kernel_by_scen[seg_name] = set(info.get("removed_kernel_names", []))
-
-    # 시나리오별 own 커널만 모아 로컬 순서를 고정(원래 pkl 순서 유지) -- 결합 다중공선성
-    # 배제로 탈락한 건 여기서 그냥 제외한다(그만큼 K_s가 줄어듦, 요구사항2).
-    feats_by_scen: dict[int, list[dict]] = {s: [] for s in range(spec.n_scenarios)}
-    n_excluded = 0
-    for f in features:
-        if f["name"] in removed_kernel_by_scen.get(f["scenario"], ()):
-            n_excluded += 1
-            continue
-        feats_by_scen[seg_name_to_idx[f["scenario"]]].append(f)
-
-    kernel_hi_counts = [len(feats_by_scen[s]) for s in range(spec.n_scenarios)]
-    max_k = max(kernel_hi_counts) if kernel_hi_counts else 0
-    names_by_scen = {s: [f["name"] for f in feats_by_scen[s]] for s in range(spec.n_scenarios)}
-    costs_by_scen = {
-        s: [float(f.get("cost", 1.0)) for f in feats_by_scen[s]]
-        for s in range(spec.n_scenarios)
-    }
-
-    if scope == "cross":
-        flat = [f for s in range(spec.n_scenarios) for f in feats_by_scen[s]]
-        k_tot = len(flat)
-        raw_preds = []
-        for ds in datasets:
-            x = (ds.x_hi * ds.nan_mask).numpy()
-            pr = np.zeros((x.shape[0], k_tot), dtype=np.float32)
-            for j, f in enumerate(flat):
-                pr[:, j] = f["model"].predict(x[:, f["members"]])
-            raw_preds.append(pr)
-        mu = raw_preds[0].mean(axis=0)
-        sd = raw_preds[0].std(axis=0)
-        sd[sd < 1e-8] = 1.0
-        for ds, pr in zip(datasets, raw_preds):
-            xk = torch.from_numpy(((pr - mu) / sd).astype(np.float32))
-            ds.x_kernel = xk
-            if any(ds is k for k in keep_all_scen_for):
-                ds.x_kernel_all = xk.unsqueeze(1).expand(-1, spec.n_scenarios, -1)
-        names = [f["name"] for f in flat]
-        costs = [float(f.get("cost", 1.0)) for f in flat]
-        print(f"[p1v2] kernel-features-pkl 적용(scope=cross): {pkl_path} "
-              f"(전 시나리오 커널 {k_tot}개를 모든 행에 계산, 시나리오마다 {k_tot}개 전부 후보, "
-              f"train pooled mean/std 정규화)"
-              + (f" [combined-redundancy: {n_excluded}개 사전 제외]" if combined_redundancy else ""))
-        return ({s: list(names) for s in range(spec.n_scenarios)}, [k_tot] * spec.n_scenarios,
-                {s: list(costs) for s in range(spec.n_scenarios)})
-
-    for ds in datasets:
-        x = (ds.x_hi * ds.nan_mask).numpy()  # NaN 위치 0으로 (fit 시점과 동일 처리)
-        scen_idx_np = ds.scen_idx.numpy()
-        n = x.shape[0]
-        keep_all = any(ds is k for k in keep_all_scen_for)
-        if keep_all:
-            # 모든 시나리오(진짜 scen_idx와 무관) x 전체 행.
-            x_kernel_all = np.zeros((n, spec.n_scenarios, max_k), dtype=np.float32)
-            for s in range(spec.n_scenarios):
-                for local_j, f in enumerate(feats_by_scen[s]):
-                    pred = f["model"].predict(x[:, f["members"]])
-                    x_kernel_all[:, s, local_j] = (pred - f["mean"]) / f["std"]  # train 통계로 z-score
-            # 회귀용(기존 ds.x_kernel): 진짜 scen_idx로 그 시나리오의 후보값만 골라냄
-            # — x_kernel_all[row, scen_idx_np[row], :]와 수학적으로 동일(predict가 행
-            # 독립적이라 부분집합/전체 predict 결과가 일치).
-            ds.x_kernel = torch.from_numpy(x_kernel_all[np.arange(n), scen_idx_np, :])
-            ds.x_kernel_all = torch.from_numpy(x_kernel_all)
-        else:
-            # 기본: 자기 시나리오 행만 predict.
-            x_kernel = np.zeros((n, max_k), dtype=np.float32)
-            for s in range(spec.n_scenarios):
-                row_mask = scen_idx_np == s
-                if not row_mask.any():
-                    continue
-                for local_j, f in enumerate(feats_by_scen[s]):
-                    pred = f["model"].predict(x[row_mask][:, f["members"]])
-                    x_kernel[row_mask, local_j] = (pred - f["mean"]) / f["std"]
-            ds.x_kernel = torch.from_numpy(x_kernel)
-
-    avg_r2 = float(np.mean([f["train_r2"] for f in features])) if features else 0.0
-    print(f"[p1v2] kernel-features-pkl 적용: {pkl_path} "
-          f"(커널 HI 시나리오별 폭 {kernel_hi_counts}(max={max_k}, x_hi {N_HI}개와 별도 추가) "
-          f"-- 게이트 구조 자체가 own-scenario로 제한됨, 평균 train R^2={avg_r2:.4f})"
-          + (f" [combined-redundancy: {n_excluded}개 컬럼 로컬 목록에서 사전 제외]"
-             if combined_redundancy else ""))
-    return names_by_scen, kernel_hi_counts, costs_by_scen
-
-
-def _build_redundancy_mask(combined_redundancy: dict, spec, key: str = "removed_raw_idx") -> torch.Tensor:
-    """kernel.py의 3차 결합(raw+kernel) 다중공선성 배제 결과 중 raw HI
-    쪽을 SCRModel(redundancy_mask=...)용 bool 텐서 (n_scenarios, N_HI)로 만든다(2026-09-18,
-    요구사항2를 raw HI에도 게이트 구조로 강제 — scr_model.py의 _apply_scen_gate가 이 마스크를
-    scen_gates 출력에 곱해 False 위치는 log_alpha와 무관하게 항상 0으로 만든다). True=허용,
-    False=그 시나리오에서 배제된 raw HI."""
-    by_scenario = combined_redundancy.get("by_scenario", combined_redundancy)
-    seg_name_to_idx = {n: i for i, n in enumerate(spec.scenario_names)}
-    mask = torch.ones(spec.n_scenarios, N_HI, dtype=torch.bool)
-    for seg_name, info in by_scenario.items():
-        removed_raw_idx = info.get(key, [])
-        if not removed_raw_idx:
-            continue
-        s = seg_name_to_idx[seg_name]
-        mask[s, removed_raw_idx] = False
-    return mask
-
-
 def _gate_saturation_fraction(model: SCRModel) -> float:
     """게이트 확률이 애매한 [0.1,0.9] 구간에 있는 비율 — 낮을수록 더 확실하게 이산화됨."""
     gates = list(model.scen_gates)
-    if model.scen_kernel_gates is not None:
-        gates += list(model.scen_kernel_gates)
     if model.shared_gate is not None:
         gates.append(model.shared_gate)  # v4: scen_gates가 shared 몫만큼 좁아진 대신
             # shared_gate가 그 몫을 담당하므로, 얘를 빼면 포화도가 실제보다 낮게(더 좋게)
@@ -429,8 +250,6 @@ def t1_set_params_and_config() -> SimpleNamespace:
     l0_warmup_epochs_override = P.FIXED_L0_WARMUP_EPOCHS_OVERRIDE
     l0_norm_constant = P.FIXED_L0_NORM_CONSTANT
     hi_cost_weighted_l0 = P.ACTIVE_HI_COST_WEIGHTED_L0
-    kernel_l0_scale = float(getattr(P, "FIXED_KERNEL_L0_SCALE", 1.0))
-    kernel_scope = getattr(P, "FIXED_KERNEL_SCOPE", "own")
     val_rmse_epsilon = P.FIXED_VAL_RMSE_EPSILON
     soh_bin_edges = getattr(P, "ACTIVE_SOH_BIN_WEIGHT_EDGES", None)
     if soh_bin_edges is not None:
@@ -480,7 +299,7 @@ def t1_set_params_and_config() -> SimpleNamespace:
         max_epochs_override=max_epochs_override, patience=patience,
         batch_size_override=batch_size_override, lambda_l0_override=lambda_l0_override,
         l0_warmup_epochs_override=l0_warmup_epochs_override, l0_norm_constant=l0_norm_constant,
-        hi_cost_weighted_l0=hi_cost_weighted_l0, kernel_l0_scale=kernel_l0_scale, kernel_scope=kernel_scope,
+        hi_cost_weighted_l0=hi_cost_weighted_l0,
         val_rmse_epsilon=val_rmse_epsilon,
         soh_bin_edges=soh_bin_edges, soh_bin_power=soh_bin_power, reg_loss=reg_loss,
         ckpt_select_rule=ckpt_select_rule, warmstart_branch_epoch=warmstart_branch_epoch,
@@ -488,11 +307,10 @@ def t1_set_params_and_config() -> SimpleNamespace:
 
 
 def t2_load_pkl_json(args: argparse.Namespace, params: SimpleNamespace) -> SimpleNamespace:
-    """2) pkl/json 로드 — output_dir를 데이터 로딩 전에 먼저 확정하고(아래 kernel/
-    interaction 자동탐색이 이 경로를 기준으로 하기 때문, 모듈 docstring 참고),
-    kernel-features-pkl/combined-redundancy-json/interaction-json을 3단 우선순위로
-    resolve해 콘솔에 보여준 뒤, 세그먼트 데이터셋(train/val/test)과 실제 pkl/json
-    내용까지 로드한다."""
+    """2) json 로드 — output_dir를 데이터 로딩 전에 먼저 확정하고(아래
+    interaction 자동탐색이 이 경로를 기준으로 하기 때문),
+    interaction-json을 3단 우선순위로 resolve해 콘솔에 보여준 뒤, 세그먼트
+    데이터셋(train/val/test)을 로드한다."""
     tag, seed = params.tag, params.seed
 
     if args.output_dir:
@@ -501,78 +319,30 @@ def t2_load_pkl_json(args: argparse.Namespace, params: SimpleNamespace) -> Simpl
         timestamp = datetime.now().strftime("%masks%d_%H%M")
         output_dir = RESULTS_DIR / f"{timestamp}_p1v2_{tag}_seed{seed}"
 
-    kernel_tag = P.FIXED_KERNEL_TAG or f"{tag}_kernel"
     interaction_tag = P.FIXED_INTERACTION_TAG or f"{tag}_interaction"
-    kernel_pkl_auto = output_dir / f"kernel_group_features_{kernel_tag}.pkl"
-    kernel_redundancy_auto = output_dir / f"kernel_group_features_{kernel_tag}_combined_redundancy.json"
     interaction_auto = output_dir / f"hi_scenario_interaction_{interaction_tag}.json"
 
-    kernel_features_pkl, combined_redundancy_json = _resolve_kernel_paths(
-        P.ACTIVE_KERNEL_FEATURES_PKL, P.ACTIVE_COMBINED_REDUNDANCY_JSON,
-        kernel_pkl_auto, kernel_redundancy_auto, P.FIXED_LEGACY_V4_KERNEL_FEATURES_PKL,
-    )
     interaction_json = _resolve_interaction_path(
         P.ACTIVE_INTERACTION_JSON, interaction_auto, P.FIXED_LEGACY_V4_INTERACTION_JSON,
     )
-    if combined_redundancy_json and not kernel_features_pkl:
-        raise RuntimeError(
-            "combined_redundancy_json은 kernel_features_pkl 없이 쓸 수 없습니다(그 산출물이 "
-            "커널 features pkl을 만든 뒤 이어서 생성되는 후속 산출물이라) — parameters.py: "
-            "ACTIVE_KERNEL_FEATURES_PKL/ACTIVE_COMBINED_REDUNDANCY_JSON을 확인하세요."
-        )
-    # 2026-10-10: ACTIVE_WARMSTART_BRANCH_EPOCH은 이제 kernel_features_pkl/interaction_json과
-    # 함께 쓸 수 있다 — n_gate_groups 축소는 raw HI의 시나리오-전용(specific) 몫에만 적용되고,
-    # shared_gate(v4)/커널 게이트는 이 축소와 무관하게 항상 자기 폭대로 동작한다
-    # (model_lib/models/scr_model.py::SCRModel.__init__ n_gate_groups docstring 참고).
-
     # 데이터 로딩(수 분 소요 가능) 전에 바로 찍는다 — 3단 우선순위(명시값/자동탐색/legacy
     # fallback) 중 어디서 왔는지도 같이 보여줘서, 뭘 쓰는지 학습이 끝날 때까지 안 기다리고
-    # 바로 확인할 수 있게 한다(2026-10-02 신설, _kernel_source는 모듈 상단 함수).
-    print(f"[p1v2] kernel-features-pkl     : {kernel_features_pkl} "
-          f"[{_kernel_source(kernel_features_pkl, P.ACTIVE_KERNEL_FEATURES_PKL, kernel_pkl_auto)}]")
-    print(f"[p1v2] combined-redundancy-json: "
-          + (f"{combined_redundancy_json} "
-             f"[{_kernel_source(combined_redundancy_json, P.ACTIVE_COMBINED_REDUNDANCY_JSON, kernel_redundancy_auto)}]"
-             if combined_redundancy_json else "(미사용)"))
+    # 바로 확인할 수 있게 한다(2026-10-02 신설, _path_source는 모듈 상단 함수).
     print(f"[p1v2] interaction-json        : "
           + (f"{interaction_json} "
-             f"[{_kernel_source(interaction_json, P.ACTIVE_INTERACTION_JSON, interaction_auto)}]"
+             f"[{_path_source(interaction_json, P.ACTIVE_INTERACTION_JSON, interaction_auto)}]"
              if interaction_json else "(미사용)"))
 
     train_ds, val_ds, test_ds, _norm = build_datasets(params.cfg, spec=params.spec)
 
-    kernel_names_by_scen = None
-    kernel_hi_counts = None
-    kernel_costs_by_scen = None
-    combined_redundancy = None
-    if combined_redundancy_json:
-        combined_redundancy = json.loads(Path(combined_redundancy_json).read_text(encoding="utf-8"))
-    if kernel_features_pkl:
-        kernel_names_by_scen, kernel_hi_counts, kernel_costs_by_scen = _apply_kernel_features(
-            [train_ds, val_ds, test_ds], Path(kernel_features_pkl), params.spec,
-            combined_redundancy=combined_redundancy, scope=params.kernel_scope,
-        )
-
     return SimpleNamespace(
-        output_dir=output_dir, kernel_features_pkl=kernel_features_pkl,
-        combined_redundancy_json=combined_redundancy_json, interaction_json=interaction_json,
-        train_ds=train_ds, val_ds=val_ds, test_ds=test_ds, combined_redundancy=combined_redundancy,
-        kernel_names_by_scen=kernel_names_by_scen, kernel_hi_counts=kernel_hi_counts,
-        kernel_costs_by_scen=kernel_costs_by_scen,
+        output_dir=output_dir, interaction_json=interaction_json,
+        train_ds=train_ds, val_ds=val_ds, test_ds=test_ds,
     )
 
 
 def t3_build_tensor_masks(params: SimpleNamespace, data: SimpleNamespace) -> SimpleNamespace:
-    """3) 텐서 마스킹 — kernel.py의 3차 결합(raw+kernel) 다중공선성 배제 결과를
-    redundancy_mask 텐서로, interaction.py의 유의성 판정을 shared_hi_mask 텐서로 만든다."""
-    redundancy_mask = None
-    if data.combined_redundancy is not None:
-        # 게이트 출력 0-강제만 쓴다(입력 레벨 nan_mask 마스킹은 2026-09-21에 제거).
-        redundancy_mask = _build_redundancy_mask(data.combined_redundancy, params.spec)
-        print(f"[p1v2] combined-redundancy-json 적용: {data.combined_redundancy_json} "
-              f"(게이트 출력 0-강제, "
-              f"{int((~redundancy_mask).sum().item())}개 (시나리오,HI) 조합 배제)")
-
+    """3) 텐서 마스킹 — interaction.py의 유의성 판정을 shared_hi_mask 텐서로 만든다."""
     shared_hi_mask = None
     if data.interaction_json:
         interaction_data = json.loads(Path(data.interaction_json).read_text(encoding="utf-8"))
@@ -590,7 +360,7 @@ def t3_build_tensor_masks(params: SimpleNamespace, data: SimpleNamespace) -> Sim
               f"({n_shared}/{len(shared_hi_mask)}개 HI -> shared_gate, "
               f"{len(shared_hi_mask) - n_shared}개 -> 기존 scen_gates)")
 
-    return SimpleNamespace(redundancy_mask=redundancy_mask, shared_hi_mask=shared_hi_mask)
+    return SimpleNamespace(shared_hi_mask=shared_hi_mask)
 
 
 def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace, masks: SimpleNamespace) -> SimpleNamespace:
@@ -616,9 +386,6 @@ def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace, m
         d_head=cfg["model"]["d_head"], dropout=cfg["model"]["dropout"],
         spec=params.spec, model_cfg=p1_model_cfg,
         shared_hi_mask=masks.shared_hi_mask,
-        kernel_hi_counts=data.kernel_hi_counts,
-        kernel_hi_costs=data.kernel_costs_by_scen,
-        redundancy_mask=masks.redundancy_mask,
         n_gate_groups=(2 if params.warmstart_branch_epoch is not None else None),
     ).to(params.device)
     if params.warmstart_branch_epoch is not None:
@@ -636,7 +403,6 @@ def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace, m
     loss_fn = SCRLoss(lambda_l0=loss_cfg["lambda_l0"],
                        l0_norm_constant=params.l0_norm_constant,
                        hi_cost_weighted=params.hi_cost_weighted_l0,
-                       kernel_l0_scale=params.kernel_l0_scale,
                        soh_bin_edges=params.soh_bin_edges,
                        soh_bin_weights=soh_bin_weights,
                        hl_edges=(model.hl_edges.cpu() if model.hl_gauss else None),
@@ -647,8 +413,6 @@ def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace, m
               f"{params.l0_norm_constant}로 나눔")
     print(f"[p1v2] hi-cost-weighted-l0: {params.hi_cost_weighted_l0} "
           f"({'CATEGORY_COSTS 가중' if params.hi_cost_weighted_l0 else '균일 비용 1.0(기본)'})")
-    if params.kernel_l0_scale != 1.0:
-        print(f"[p1v2] kernel-l0-scale: {params.kernel_l0_scale} (회귀 커널 게이트 L0 페널티 배율)")
 
     if params.lambda_l0_override is not None:
         loss_cfg["lambda_l0"] = params.lambda_l0_override
@@ -726,13 +490,9 @@ def t5_define_output_paths(params: SimpleNamespace, data: SimpleNamespace, hyper
         "output_dir": str(output_dir),
         "n_hi": N_HI, "exclude_stat_leak": EXCLUDE_STAT_LEAK, "exclude_dqdv_leak": EXCLUDE_DQDV_LEAK,
         "synergy_groups_json": None,  # v0~v2 하위호환용 고정 필드(아래 최종 write와 동일)
-        "kernel_features_pkl": data.kernel_features_pkl,
-        "combined_redundancy_json": data.combined_redundancy_json,
         "interaction_json": data.interaction_json,
         "l0_norm_constant": params.l0_norm_constant,
         "hi_cost_weighted_l0": params.hi_cost_weighted_l0,
-        "kernel_l0_scale": params.kernel_l0_scale,
-        "kernel_scope": params.kernel_scope,
         "warmstart_branch_epoch": params.warmstart_branch_epoch,
         "soh_bin_edges": params.soh_bin_edges, "soh_bin_power": params.soh_bin_power,
         "reg_loss": params.reg_loss,
@@ -942,26 +702,11 @@ def t7_save_results(params: SimpleNamespace, data: SimpleNamespace, hyperparams:
     model.load_state_dict(ckpt["model_state"])
     model.eval()
 
-    # raw HI(x_hi) 랭킹은 커널 피처 사용 여부와 무관하게 항상 같은 방식으로 저장(v2:
-    # 커널은 raw를 대체하지 않고 추가하므로).
+    # raw HI(x_hi) 랭킹 저장.
     hi_cols_ref = get_hi_cols_for_seg("dis_hi")
     hi_cols_by_seg = {s: get_hi_cols_for_seg(spec.scenario_names[s]) for s in range(spec.n_scenarios)}
     _save_scen_masks_with_shared(model, output_dir / "gates" / "regression_HIs.json", hi_cols_by_seg)
     _save_effective_regression_his(model, output_dir / "gates" / "regression_effective_HIs.json", hi_cols_by_seg)
-
-    if data.kernel_names_by_scen is not None:
-        # 2026-09-18부터 커널 피처는 시나리오별 로컬 인덱스 공간(폭 K_s, own 커널만) —
-        # kernel_names_by_scen[s]가 이미 그 시나리오 전용 이름 목록(길이 K_s)이다.
-        # K_s=0인 시나리오는 scr_model.py가 폭1 더미 게이트를 만들어두므로 이름도 1개
-        # 채워준다(실제로 선택될 일은 없음 — 입력이 존재하지 않는 슬롯).
-        kernel_cols_by_seg = {
-            s: (names if names else ["_unused_slot"])
-            for s, names in data.kernel_names_by_scen.items()
-        }
-        _save_scen_masks_to_json(
-            model, output_dir / "gates" / "regression_kernel_HIs.json", kernel_cols_by_seg,
-            gates=model.scen_kernel_gates,
-        )
 
     _plot_gate_probs(
         model, output_dir / "gates" / "gate_probs.png", hi_cols_ref, params.scen_k,
@@ -979,15 +724,11 @@ def t7_save_results(params: SimpleNamespace, data: SimpleNamespace, hyperparams:
         "output_dir": str(output_dir),
         "n_hi": N_HI, "exclude_stat_leak": EXCLUDE_STAT_LEAK, "exclude_dqdv_leak": EXCLUDE_DQDV_LEAK,
         "synergy_groups_json": None,  # v0~v2 그룹 게이트 스키마 하위호환용 고정 필드
-            # (과거 run과 같은 스키마 유지) — v4는 kernel HI + interaction_json(shared_gate)으로 완전히 대체돼 이 트레이너
+            # (과거 run과 같은 스키마 유지) — v4는 interaction_json(shared_gate)으로 대체돼 이 트레이너
             # 자체는 더 이상 만들지 않는다(2026-09-24 로직 제거).
-        "kernel_features_pkl": data.kernel_features_pkl,
-        "combined_redundancy_json": data.combined_redundancy_json,
         "interaction_json": data.interaction_json,
         "l0_norm_constant": params.l0_norm_constant,
         "hi_cost_weighted_l0": params.hi_cost_weighted_l0,
-        "kernel_l0_scale": params.kernel_l0_scale,
-        "kernel_scope": params.kernel_scope,
         "warmstart_branch_epoch": params.warmstart_branch_epoch,
         "soh_bin_edges": params.soh_bin_edges, "soh_bin_power": params.soh_bin_power,
         "reg_loss": params.reg_loss,

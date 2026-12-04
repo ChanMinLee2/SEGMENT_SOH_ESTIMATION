@@ -30,21 +30,24 @@ LFP SOH Prediction 전체 파이프라인 실행기.
 파이프라인에서 완전히 제거했다 — train.py가 게이트+cap_head를
 전부 포함한 단일 통합 모델을 한 번에 학습한다.
 
-2026-09-18: synergy.py/kernel.py/interaction.py(상호작용 검정→시너지 그룹→커널 HI
-생성)를 학습 앞단 스텝으로 신규 편입 — 파이프라인 밖에서 손으로 순서대로 돌려야 했던
-산출물 체인을 한 번에 같은 axis-config/data-dir/split-seed로 연결한다.
+2026-09-18: synergy.py/interaction.py(상호작용 검정→시너지 그룹)를 학습 앞단 스텝으로
+신규 편입 — 파이프라인 밖에서 손으로 순서대로 돌려야 했던 산출물 체인을 한 번에 같은
+axis-config/data-dir/split-seed로 연결한다.
+
+2026-12-04 R2: Step 7(커널 HI 피처 생성)과 결합 다중공선성 배제를 제거했다. 스텝 번호는
+폴더 번호와 맞추려고 그대로 두며(7은 비어 있음), 폴더 번호 재정렬은 따로 한다.
 
 2026-09-24: `5_model/`(코드 없이 과거 run 아카이브만 남아있던 폴더)을
 `legacy_results/`로 이름 변경하면서 생긴 번호 공백을 없애려고, HI 세그먼트
 시각화(`hi_segment_viz.py`)를 HI 상관 분석과 같은 Step 4로 합치고(둘 다
 `4_hi_analysis/` 소속 — 이제 스텝 하나에 스크립트 두 개), 그 뒤 상호작용 검정→시너지
-그룹→커널 HI→학습→평가를 Step 5~9로 한 칸씩 당겼다(구 6~10 → 신 5~9). 폴더 이름도
+그룹→(커널 HI)→학습→평가를 Step 5~9로 한 칸씩 당겼다(구 6~10 → 신 5~9). 폴더 이름도
 `5_interaction/`~`9_eval/`로 동시에 개명해 "폴더 번호 = 스텝 번호" 원칙을 유지한다.
 
 사용(실험값을 바꾸려면 parameters.py를 먼저 수정):
   python run_pipeline.py                          # 전체 파이프라인 (Step 1부터)
   python run_pipeline.py 2                        # Step 2부터 재실행
-  python run_pipeline.py 8                        # 학습+평가만 (Step 8~9, v4 기본 — Step 5~7 산출물 재사용)
+  python run_pipeline.py 8                        # 학습+평가만 (Step 8~9)
   python run_pipeline.py 8 --to-step 8            # 학습만(평가 제외)
   python run_pipeline.py 9                        # 평가만(직전 Phase 1 run 자동 탐색)
 """
@@ -82,15 +85,8 @@ ROOT = Path(__file__).resolve().parent
 P1V2_RUNS_DIR = ROOT / "model_lib" / "results" / "p1v2_runs"
 LEGACY_P1V2_RUNS_DIR = ROOT / "legacy_results" / "experiments" / "phase1_lab" / "results" / "p1v2_runs"
 
-# v4의 실제 학습 레시피(docs/260827_RESULTS.md "v4 정식 학습 결과" 절 그대로) — 다른
-# 버전(v0/v2/v3)으로 돌리고 싶으면 parameters.py: ACTIVE_KERNEL_FEATURES_PKL/
-# ACTIVE_INTERACTION_JSON을 덮어쓰면 된다. Step 5~7(상호작용 검정/시너지 그룹/커널 HI
-# 재생성)을 선택 범위에서 빼면(예: `python run_pipeline.py 8`) 이 고정 경로들이 그대로
-# Step 8의 기본 interaction-json/kernel-features-pkl로 쓰인다. 2026-10-02: train.py
-# 자신도 CLI 제거로 이 fallback 로직을 똑같이 알아야 해서 parameters.py:
-# FIXED_LEGACY_V4_KERNEL_FEATURES_PKL/FIXED_LEGACY_V4_INTERACTION_JSON으로 이전(단일
-# 소스화) — 여기선 별칭만 유지.
-P1V4_KERNEL_FEATURES_PKL = P.FIXED_LEGACY_V4_KERNEL_FEATURES_PKL
+# interaction-json의 최종 fallback(ACTIVE_INTERACTION_JSON=None이고 이번 run_dir에 Step 5
+# 산출물도 없을 때) — parameters.py: FIXED_LEGACY_V4_INTERACTION_JSON의 별칭.
 P1V4_INTERACTION_JSON = P.FIXED_LEGACY_V4_INTERACTION_JSON
 
 # (번호, 이름, 스크립트 경로, 기본 추가 인자, --workers 지원 여부)
@@ -112,11 +108,10 @@ STEPS = [
     (4, "HI 상관 분석",            "4_hi_analysis/hi_correlation.py",  [],                   False),
     (5, "HI-시나리오 상호작용 검정", "5_interaction/interaction.py", [], False),
     (6, "HI 시너지 그룹 구성",     "6_synergy/synergy.py",        [], False),
-    (7, "커널 HI 피처 생성",       "7_kernel/kernel.py", [], False),
     (8, "SCR Phase 1 학습(v4)",    "8_train/train.py",     [], False),
     (9, "Phase 1 평가",           "9_eval/test.py", [], False),
 ]
-N_STEPS = max(s[0] for s in STEPS)  # len(STEPS)=10이지만 Step4가 두 엔트리를 공유해 실제 최대 번호는 9
+N_STEPS = max(s[0] for s in STEPS)  # 번호에 빈 칸(7)이 있어 len(STEPS)가 아니라 최대 번호
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -154,8 +149,7 @@ def _interaction_out_path(run_dir: Path, tag: str) -> Path:
 def _resolve_interaction_path(
     interaction_json: str | None, interaction_out: Path, default_json: str,
 ) -> str | None:
-    """Step 8(학습)/9(평가)용 interaction-json 최종 해석 — kernel-features-pkl과 동일한
-    3단 우선순위: 1) parameters.py: ACTIVE_INTERACTION_JSON이 명시적으로 주어지면(빈
+    """Step 8(학습)/9(평가)용 interaction-json 최종 해석 — 3단 우선순위: 1) parameters.py: ACTIVE_INTERACTION_JSON이 명시적으로 주어지면(빈
     문자열 포함) 그 값 그대로(빈 문자열이면 아예 전달 안 함, v0/v2/v3 재현용) 2) Step 5
     (자동 경로)을 이번 실행에서 방금 만들었거나 이전에 만들어둔 파일이 있으면 그걸
     3) 그것도 없으면 default_json(v4 정식 고정 경로)로 최종 fallback."""
@@ -168,35 +162,6 @@ def _resolve_interaction_path(
 
 def _synergy_out_path(run_dir: Path, tag: str) -> Path:
     return run_dir / f"synergy_groups_{tag}.json"
-
-
-def _kernel_out_paths(run_dir: Path, tag: str) -> tuple[Path, Path]:
-    """(kernel pkl, combined_redundancy json) 경로."""
-    base = run_dir / f"kernel_group_features_{tag}"
-    return Path(f"{base}.pkl"), Path(f"{base}_combined_redundancy.json")
-
-
-def _resolve_kernel_paths(
-    kernel_features_pkl: str | None, combined_redundancy_json: str | None,
-    kernel_pkl_out: Path, kernel_redundancy_out: Path, default_pkl: str,
-) -> tuple[str, str | None]:
-    """Step 8용 kernel-features-pkl/combined-redundancy-json 최종 해석 — parameters.py
-    값이 명시적으로 주어지면 최우선, 없으면 자동 경로가 실존하면 그걸, 그것도 없으면
-    default_pkl(v4 정식 고정 경로)로 최종 fallback한다. 파일 존재 여부를 매번 새로
-    검사한다(Step 6~7을 같은 실행 안에서 막 돌렸을 때도 정확히 잡히도록)."""
-    if kernel_features_pkl is not None:
-        resolved_pkl = kernel_features_pkl
-    elif kernel_pkl_out.exists():
-        resolved_pkl = str(kernel_pkl_out)
-    else:
-        resolved_pkl = default_pkl
-    if combined_redundancy_json is not None:
-        resolved_redundancy = combined_redundancy_json
-    elif kernel_redundancy_out.exists():
-        resolved_redundancy = str(kernel_redundancy_out)
-    else:
-        resolved_redundancy = None
-    return resolved_pkl, resolved_redundancy
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -281,9 +246,7 @@ def main():
     # 직접 실행할 것 — 그쪽은 자기 CLI를 그대로 유지한다.
     workers = min(P.ACTIVE_WORKERS, os.cpu_count() or 1)
     force_extract = P.ACTIVE_FORCE_EXTRACT
-    kernel_features_pkl = P.ACTIVE_KERNEL_FEATURES_PKL
     interaction_json = P.ACTIVE_INTERACTION_JSON
-    combined_redundancy_json = P.ACTIVE_COMBINED_REDUNDANCY_JSON
     max_group_size = P.ACTIVE_MAX_GROUP_SIZE
     synergy_redundancy_threshold = P.ACTIVE_SYNERGY_REDUNDANCY_THRESHOLD
     hi_cost_weighted_l0 = P.ACTIVE_HI_COST_WEIGHTED_L0
@@ -311,26 +274,20 @@ def main():
     _seed = seed if seed is not None else P.FIXED_DEFAULT_SEED
     run_ts = datetime.now().strftime("%m%d_%H%M")
     run_dir = _run_dir_for(run_ts, p1_tag, _seed)
-    if any(s[0] in (5, 6, 7, 8, 9) for s in selected):
+    if any(s[0] in (5, 6, 8, 9) for s in selected):
         run_dir.mkdir(parents=True, exist_ok=True)
 
-    # 상호작용/시너지/커널 태그 — 전부 p1_tag에서 자동 파생(FIXED_INTERACTION_TAG 등이
+    # 상호작용/시너지 태그 — 전부 p1_tag에서 자동 파생(FIXED_INTERACTION_TAG 등이
     # None이므로 항상 이 경로). 실제 파일 경로는 100% 이 태그 + run_dir로 결정되므로,
-    # Step 5~7을 이번에 안 돌려도 이전에 같은 p1-tag+seed로 만들어둔 결과물이 run_dir에
+    # Step 5~6을 이번에 안 돌려도 이전에 같은 p1-tag+seed로 만들어둔 결과물이 run_dir에
     # 있으면 Step 8가 그대로 찾아 쓴다.
     interaction_tag = P.FIXED_INTERACTION_TAG or f"{p1_tag}_interaction"
     synergy_tag = P.FIXED_SYNERGY_TAG or f"{p1_tag}_groups"
-    kernel_tag = P.FIXED_KERNEL_TAG or f"{p1_tag}_kernel"
     interaction_out = _interaction_out_path(run_dir, interaction_tag)
     synergy_out = _synergy_out_path(run_dir, synergy_tag)
-    kernel_pkl_out, kernel_redundancy_out = _kernel_out_paths(run_dir, kernel_tag)
 
     # 미리보기용 1회 해석(아래 print 요약에만 씀) — 실제로 Step 8에 전달되는 값은 Step 8
-    # 블록에서 다시 해석한다(Step 5~7을 같은 실행에서 막 돌려 파일이 생긴 경우를 반영하기 위함).
-    resolved_kernel_pkl, resolved_combined_redundancy = _resolve_kernel_paths(
-        kernel_features_pkl, combined_redundancy_json, kernel_pkl_out, kernel_redundancy_out,
-        P1V4_KERNEL_FEATURES_PKL,
-    )
+    # 블록에서 다시 해석한다(Step 5를 같은 실행에서 막 돌려 파일이 생긴 경우를 반영하기 위함).
     resolved_interaction = _resolve_interaction_path(
         interaction_json, interaction_out, P1V4_INTERACTION_JSON,
     )
@@ -340,21 +297,17 @@ def main():
     print("="*60)
     print(f"  스텝 범위   : {args.from_step} → {to_step}")
     print(f"  병렬 워커   : {workers}  (데이터 스텝 전용)")
-    if any(s[0] in (5, 6, 7, 8, 9) for s in selected):
+    if any(s[0] in (5, 6, 8, 9) for s in selected):
         print(f"  실험 폴더   : {run_dir}")
     if any(s[0] == 5 for s in selected):
         print(f"  interaction-tag: {interaction_tag}  (Step 5 출력 -> {interaction_out.name})")
-    if any(s[0] in (6, 7) for s in selected):
+    if any(s[0] == 6 for s in selected):
         print(f"  synergy-tag : {synergy_tag}  (Step 6 출력 -> {synergy_out.name})")
-        print(f"  kernel-tag  : {kernel_tag}  (Step 7 출력 -> {kernel_pkl_out.name})")
         print(f"  max-group-size: {max_group_size}  (Step 6)")
     if any(s[0] == 8 for s in selected):
         print(f"  Phase1 설정 : parameters.py: P1_MODEL_CONFIG  (Step 8, train.py)")
         print(f"  Phase1 tag  : {p1_tag}")
         print(f"  n-hi        : {n_hi}")
-        print(f"  kernel-pkl  : {resolved_kernel_pkl or '(미사용)'}"
-              f"{'  [자동: Step 6~7 결과]' if kernel_features_pkl is None and kernel_pkl_out.exists() else ''}")
-        print(f"  combined-redundancy : {resolved_combined_redundancy or '(미사용)'}")
         print(f"  interaction : {resolved_interaction or '(미사용)'}"
               f"{'  [자동: Step 5 결과]' if interaction_json is None and interaction_out.exists() else ''}")
         print(f"  hi-cost-weighted-l0: {hi_cost_weighted_l0}")
@@ -405,47 +358,19 @@ def main():
         if num == 6:
             step_extra += ["--out-dir", str(run_dir)]
 
-        # ── Step 7(커널 HI 피처 생성, kernel.py) 전용 — 2026-10-02부로 --out-dir만
-        #    남고 나머지(seg-axis/axis-config/data-dir/seg-data-dir/split-seed/
-        #    synergy-groups-json/alpha/gamma/n-components/redundancy-threshold/
-        #    max-features/min-raw-partial-corr/combined-redundancy-threshold/tag)는
-        #    전부 kernel.py 자신이 parameters.py에서 직접 읽는다(synergy.py 2026-10-01
-        #    정리와 동일 원칙) — synergy-groups-json은 kernel.py가 synergy.py와 동일한
-        #    태그 파생 규칙으로 같은 run_dir에서 자동으로 찾으므로 경로를 안 넘겨도 된다.
-        if num == 7:
-            if not synergy_out.exists():
-                print(f"\n  [경고] Step 7 입력 시너지 그룹 파일이 없습니다: {synergy_out} "
-                      "(Step 6을 이번 선택 범위에 포함시키세요, 또는 "
-                      "FIXED_KERNEL_SYNERGY_GROUPS_JSON으로 다른 경로를 지정하세요).")
-            step_extra += ["--out-dir", str(run_dir)]
-
         # ── Step 8(SCR Phase 1 학습, train.py) 전용 — 2026-10-02부로 --output-dir만
         #    남고 나머지(seg-axis/axis-config/data-dir/seg-data-dir/charge-m/
         #    discharge-m/scen-k/seed/split-seed/train-cycle-frac/beta-min/device/
         #    max-epochs/patience/batch-size/tag/lambda-l0-override/
         #    l0-warmup-epochs-override/l0-norm-constant/hi-cost-weighted-l0/
-        #    val-rmse-epsilon/kernel-features-pkl/combined-redundancy-json/
-        #    interaction-json)는 전부 train.py 자신이 parameters.py에서 직접
-        #    읽는다(synergy.py/kernel.py 정리와 동일 원칙) — kernel-features-pkl/
-        #    combined-redundancy-json/interaction-json은 train.py가 kernel.py의
-        #    synergy-groups-json 자동탐색과 동일한 3단 우선순위 패턴으로 같은
-        #    --output-dir 안에서 직접 찾는다(train.py 모듈 docstring 참고) ──────
+        #    val-rmse-epsilon/interaction-json)는 전부 train.py 자신이 parameters.py에서
+        #    직접 읽는다(synergy.py 정리와 동일 원칙) — interaction-json은 train.py가
+        #    3단 우선순위 패턴으로 같은 --output-dir 안에서 직접 찾는다 ──────
         if num == 8:
             step_extra += ["--output-dir", str(run_dir)]
 
-            # Step 9(test.py)는 아직 --kernel-features-pkl/--combined-redundancy-json/
-            # --interaction-json을 CLI로 받으므로, 그쪽에 넘겨줄 resolved_* 값은 여기서
-            # 계속 갱신해둔다(train.py 자신은 이제 이 값을 CLI로 안 받고 독립적으로
-            # 똑같이 재계산 — 맨 위 미리보기 값을 그대로 쓰지 않는 이유는 Step 5~7을
-            # 이번 실행에 포함시켰다면 지금쯤 파일이 실제로 생겨있어야 정상이기 때문).
-            _kernel_pkl_now, _combined_redundancy_now = _resolve_kernel_paths(
-                kernel_features_pkl, combined_redundancy_json, kernel_pkl_out, kernel_redundancy_out,
-                P1V4_KERNEL_FEATURES_PKL,
-            )
-            if _kernel_pkl_now != resolved_kernel_pkl or _combined_redundancy_now != resolved_combined_redundancy:
-                print(f"\n  [안내] Step 6~7 결과가 방금 반영됨 — kernel-pkl: {_kernel_pkl_now}"
-                      f"{f', combined-redundancy: {_combined_redundancy_now}' if _combined_redundancy_now else ''}")
-            resolved_kernel_pkl, resolved_combined_redundancy = _kernel_pkl_now, _combined_redundancy_now
+            # 맨 위 미리보기 값을 그대로 쓰지 않는 이유는 Step 5를 이번 실행에 포함시켰다면
+            # 지금쯤 파일이 실제로 생겨있어야 정상이기 때문.
             _interaction_now = _resolve_interaction_path(
                 interaction_json, interaction_out, P1V4_INTERACTION_JSON,
             )
@@ -456,19 +381,18 @@ def main():
             if n_hi != 66:
                 print(f"\n  [안내] SOH_EXCLUDE_STAT_LEAK/SOH_EXCLUDE_DQDV_LEAK을 Step 5~9 "
                       f"하위 프로세스 환경에 명시 주입합니다(N_HI={n_hi}). N_HI가 64가 "
-                      "아니면 kernel-features-pkl/interaction-json도 그 N_HI 기준으로 "
+                      "아니면 interaction-json도 그 N_HI 기준으로 "
                       "새로 만든 파일이 아니면 shape 불일치로 실패합니다.")
             else:
                 print(f"\n  [안내] N_HI=66(전부 포함) — SOH_EXCLUDE_STAT_LEAK=0/"
                       "SOH_EXCLUDE_DQDV_LEAK=0을 하위 프로세스 환경에 명시 주입합니다. "
-                      "kernel-features-pkl/interaction-json이 66-HI 기준 파일이 아니면 "
+                      "interaction-json이 66-HI 기준 파일이 아니면 "
                       "shape 불일치로 실패합니다.")
 
         # ── Step 9(평가, test.py) 전용 — 2026-10-02부로 --run-dir만 남고 나머지
-        #    (checkpoint/interaction-json/kernel-features-pkl/
-        #    combined-redundancy-json/rep-cells/data-dir/seg-data-dir/device)는
+        #    (checkpoint/interaction-json/rep-cells/data-dir/seg-data-dir/device)는
         #    전부 test.py 자신이 parameters.py에서 직접 읽는다(train.py 정리와
-        #    동일 원칙) — interaction/kernel/combined-redundancy는 CLI로 안 받아도
+        #    동일 원칙) — interaction은 CLI로 안 받아도
         #    그 run 자신의 p1v2_summary.json에 train.py가 이미 기록해둔 값을 test.py가
         #    그대로 읽으므로(parameters.py: ACTIVE_*가 명시돼 있으면 그게 최우선)
         #    run_pipeline.py가 resolved_* 값을 넘겨줄 필요가 없어졌다 ──────────
@@ -484,19 +408,19 @@ def main():
                 print("\n  [경고] Phase 1 run 디렉터리를 찾을 수 없습니다. "
                       "--run-dir을 직접 지정하려면 9_eval/test.py를 따로 실행하세요.")
 
-        # v0~v4 체크포인트 계보는 N_HI를 상호작용 검정(5)/시너지 그룹(6)/커널 HI(7)/
+        # v0~v4 체크포인트 계보는 N_HI를 상호작용 검정(5)/시너지 그룹(6)/
         # 학습(8)/평가(9) 전부 동일하게 맞춰야 한다(전부 build_datasets를 거쳐 N_HI가
         # 이 값에 따라 갈리는 스크립트들). run_step()의 env = os.environ.copy()가 호출
         # 셸의 기존 환경변수를 그대로 물려받으므로, 매번 두 값을 명시적으로 "0"/"1"로
         # 못박아 호출 셸 상태와 무관하게 만든다(2026-09-20 버그 수정 — 예전엔 "필요할
         # 때만 추가"라 호출 셸에 이미 SOH_EXCLUDE_STAT_LEAK=1이 켜져 있으면 --n-hi 66을
         # 줘도 못 지워서 조용히 무시됐음).
-        # 2026-09-27: Step 5~7의 --model-config(프리셋 yaml) 요구사항 폐기 — interaction.py/
-        # synergy.py/kernel.py 전부 train.py와 동일하게 parameters.py: P1_MODEL_CONFIG를
+        # 2026-09-27: Step 5~6의 --model-config(프리셋 yaml) 요구사항 폐기 — interaction.py/
+        # synergy.py 전부 train.py와 동일하게 parameters.py: P1_MODEL_CONFIG를
         # 직접 참조하도록 바뀌어서, 파이프라인 전 스텝이 yaml을 아예 거치지 않는다
         # (단일 소스 원칙 완성).
         _extra_env = None
-        if num in (5, 6, 7, 8, 9):
+        if num in (5, 6, 8, 9):
             _exclude_stat_leak, _exclude_dqdv_leak = P.N_HI_TO_ENV[n_hi]
             _extra_env = {
                 "SOH_EXCLUDE_STAT_LEAK": _exclude_stat_leak,

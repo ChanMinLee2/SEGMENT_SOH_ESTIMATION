@@ -3,12 +3,13 @@
 
 train.py(v4, shared_gate)가 저장한 체크포인트(checkpoints/best_by_saturation.pt)를
 test split에서 평가하고, 대표 셀의 용량곡선 비교 플랏을 그린다. run_dir/config.yaml(트레이너가
-저장한 완전히 해석된 cfg)과 run_dir/p1v2_summary.json(kernel_features_pkl 등 경로)을 자동으로
+저장한 완전히 해석된 cfg)과 run_dir/p1v2_summary.json(interaction_json 등 경로)을 자동으로
 읽는다 — interaction_json은 p1v2_summary.json에 기록되지만, 값이 없거나 산출물을 옮긴 경우엔
 --interaction-json으로 다시 지정한다.
 
 평가는 정답 방향으로 라우팅하는 oracle 하나다(분류기는 2026-12-04 R1에서 제거). 옛 run의
-config.yaml에 분류기·시나리오 키가 noscen 의미와 다른 값으로 남아 있으면 데이터를 읽기 전에
+config.yaml에 분류기·시나리오 키가 noscen 의미와 다른 값으로 남아 있거나, p1v2_summary.json에
+커널 HI·결합 다중공선성 산출물(2026-12-04 R2에서 제거)이 기록돼 있으면 데이터를 읽기 전에
 레거시 오류로 멈춘다(utils/legacy_config.py).
 
 사용 예(--run-dir은 2026-09-23 재배치 이전의 기존 run 경로도 그대로 쓸 수 있다 — results/
@@ -16,13 +17,13 @@ config.yaml에 분류기·시나리오 키가 noscen 의미와 다른 값으로 
   python 9_eval/test.py --run-dir legacy_results/experiments/phase1_lab/results/p1v2_runs/<v4_run>
 
 2026-10-02: --run-dir을 제외한 모든 CLI 인자를 제거했다(hi_correlation.py/
-interaction.py/synergy.py/kernel.py/train.py 정리와 동일 원칙) — checkpoint/
-interaction-json/kernel-features-pkl/combined-redundancy-json/rep-cells/data-dir/
+interaction.py/synergy.py/train.py 정리와 동일 원칙) — checkpoint/
+interaction-json/rep-cells/data-dir/
 seg-data-dir/device 전부 parameters.py에서만 읽는다. --run-dir만 예외인 이유는
 다른 스텝의 --out-dir/--output-dir과 동일(평가 대상 run을 고르는 값이라 parameters.py
 단일 소스로 복원 불가 — run_pipeline.py가 직전 Step 8 run 또는 최신 run을 찾아 넘겨줌).
 
-train.py와 달리 interaction-json/kernel-features-pkl/combined-redundancy-json은
+train.py와 달리 interaction-json은
 run_pipeline.py의 3단 우선순위(자동탐색/legacy fallback)를 이식할 필요가 없다 —
 이 값들은 train.py가 실행 시점에 `<run-dir>/p1v2_summary.json`에 이미 정확히
 기록해두므로, parameters.py: ACTIVE_*가 명시돼 있으면 그걸 최우선으로 쓰고
@@ -31,8 +32,7 @@ CLI 경유만 없앴을 뿐).
 
 같은 라운드에 main()도 단일 책임 원칙에 따라 서브함수로 분리했다(동작 변화 없는
 순수 구조 정리) — _resolve_run_and_config(run_dir/device/config.yaml/summary.json)
--> _load_checkpoint -> _build_dataset_and_kernel(spec/데이터셋/커널 HI/
-redundancy_mask) -> _build_shared_mask(interaction.py 기반 shared_hi_mask) ->
+-> _load_checkpoint -> _build_dataset(spec/데이터셋) -> _build_shared_mask(interaction.py 기반 shared_hi_mask) ->
 _build_and_load_model -> _run_evaluation(oracle 평가 + 플롯 전부) ->
 _export_for_visualize(기존 함수 재사용). train.py의 t1~t7과 동일 원칙이지만, 이
 파일은 원래부터 `_resolve_device`/`_pick_rep_cells`/`_plot_*` 등을 전부 밑줄
@@ -78,15 +78,11 @@ except ImportError:
 import parameters as P  # noqa: E402 — 재현성/평가 파라미터 단일 소스
 from utils.io_utils import load_config  # noqa: E402
 from utils.hi_schema import get_hi_cols_for_seg  # noqa: E402
-from utils.legacy_config import check_config  # noqa: E402
+from utils.legacy_config import check_config, check_summary  # noqa: E402
 from datasets.segment_dataset import build_datasets  # noqa: E402
 from models.scr_model import SCRModel  # noqa: E402
 from evaluation.scr_evaluator import SCREvaluator  # noqa: E402
 from common.scenario import get_segmenter  # noqa: E402
-
-from train import (  # noqa: E402 (중복 구현 금지)
-    _apply_kernel_features, _build_redundancy_mask,
-)
 
 
 def _resolve_device(device_str: str) -> torch.device:
@@ -115,31 +111,6 @@ def _pick_rep_cells(test_ds, cfg: dict, n_per_dataset: int = 1) -> list[str]:
     return picked
 
 
-class _KernelAugmentedDataset(torch.utils.data.Dataset):
-    """SCREvaluator.predict_dataset은 표준 DataLoader(+scr_evaluator._collate)를 쓰는데,
-    SegmentDataset.__getitem__(datasets/segment_dataset.py)은 x_kernel을 모르는 고정
-    dict만 반환한다 — x_kernel은 FastTensorLoader(트레이너 전용)만 hasattr(ds,"x_kernel")로
-    감지해서 배치에 넣어준다. 그래서 커널 있는 checkpoint(v4)를 SCREvaluator로 평가하면
-    forward에서 KeyError: 'x_kernel'이 난다. segment_dataset.py/scr_evaluator.py는 건드리지
-    않고(중복 구현/기존 스크립트 수정 금지), 여기서만 __getitem__에 x_kernel을 끼워 넣는
-    얇은 래퍼로 우회한다. __getattr__로 나머지 속성(cell_ids/cycles/seg_names 등)은 원본
-    데이터셋에 그대로 위임 — _pick_rep_cells 등 기존 코드가 요구하는 속성 접근에 영향 없음."""
-
-    def __init__(self, base_ds):
-        self._base = base_ds
-
-    def __len__(self):
-        return len(self._base)
-
-    def __getitem__(self, idx):
-        item = self._base[idx]
-        item["x_kernel"] = self._base.x_kernel[idx]
-        return item
-
-    def __getattr__(self, name):
-        return getattr(self._base, name)
-
-
 def _parse_args() -> argparse.Namespace:
     # 2026-10-02: --run-dir 하나만 남기고 전부 제거 — 나머지는 이미 parameters.py가
     # 단일 소스인 값의 CLI 통로였을 뿐이다(train.py 등 정리와 동일 원칙). --run-dir만
@@ -154,7 +125,7 @@ def _parse_args() -> argparse.Namespace:
 
 def _resolve_summary_path(v):
     """p1v2_summary.json에는 트레이너 실행 당시 cwd 기준 상대경로가 그대로 남아있을 수
-    있어(예: "legacy_results/experiments/.../kernel_v3.pkl"), 이 스크립트를 다른 cwd에서
+    있어(예: "legacy_results/experiments/.../hi_scenario_interaction_k25_full_N2.json"), 이 스크립트를 다른 cwd에서
     실행해도 항상 찾도록 PROJECT_ROOT 기준으로 고정한다."""
     if not v:
         return None
@@ -197,9 +168,10 @@ def _resolve_run_and_config(run_dir_arg: str) -> SimpleNamespace:
 
     summary_path = run_dir / "p1v2_summary.json"
     summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.exists() else {}
+    check_summary(summary)   # 커널 등 지금 코드에 없는 산출물을 쓴 run이면 여기서 멈춘다
     # run 폴더 이름이 학습 후 바뀌면 summary에 박힌 절대경로가 깨진다 — 같은 파일명이
     # 이 run 폴더 안에 있으면 그쪽으로 고쳐 쓴다.
-    for key in ("kernel_features_pkl", "combined_redundancy_json", "interaction_json", "synergy_groups_json"):
+    for key in ("interaction_json", "synergy_groups_json"):
         v = summary.get(key)
         if v and not _resolve_summary_path(v).exists() and (run_dir / Path(v).name).exists():
             summary[key] = str(run_dir / Path(v).name)
@@ -223,44 +195,13 @@ def _load_checkpoint(run_dir: Path) -> SimpleNamespace:
     return SimpleNamespace(ckpt_path=ckpt_path, ckpt=ckpt)
 
 
-def _build_dataset_and_kernel(cfg: dict, summary: dict) -> SimpleNamespace:
-    """spec과 train/val/test 데이터셋을 만들고, kernel-features-pkl/
-    combined-redundancy-json을 resolve(parameters.py 명시값 우선, 없으면 이 run의
-    p1v2_summary.json 기록)해 커널 HI 적용 + redundancy_mask까지 구성한다."""
+def _build_dataset(cfg: dict) -> SimpleNamespace:
+    """spec과 train/val/test 데이터셋을 만든다."""
     spec = get_segmenter(
         cfg["scenario"]["axis"], {cfg["scenario"]["axis"]: cfg["scenario"]["axis_config"]}
     ).get_spec()
     train_ds, val_ds, test_ds, norm = build_datasets(cfg, spec=spec)
-
-    kernel_features_pkl = (Path(P.ACTIVE_KERNEL_FEATURES_PKL) if P.ACTIVE_KERNEL_FEATURES_PKL
-                            else _resolve_summary_path(summary.get("kernel_features_pkl")))
-    combined_redundancy_json = (Path(P.ACTIVE_COMBINED_REDUNDANCY_JSON) if P.ACTIVE_COMBINED_REDUNDANCY_JSON
-                                 else _resolve_summary_path(summary.get("combined_redundancy_json")))
-
-    kernel_hi_counts = None
-    kernel_costs_by_scen = None
-    combined_redundancy = None
-    redundancy_mask = None
-    if combined_redundancy_json:
-        combined_redundancy = json.loads(Path(combined_redundancy_json).read_text(encoding="utf-8"))
-    if kernel_features_pkl:
-        print(f"[test_p1] kernel-features-pkl 자동 적용(p1v2_summary.json): {kernel_features_pkl}")
-        _, kernel_hi_counts, kernel_costs_by_scen = _apply_kernel_features(
-            [train_ds, val_ds, test_ds], Path(kernel_features_pkl), spec,
-            combined_redundancy=combined_redundancy,
-            scope=summary.get("kernel_scope", "own"),  # 2026-11-30: 학습 때 적용 범위 그대로
-        )
-    if combined_redundancy is not None:
-        # 학습 때와 똑같이 게이트 레벨 redundancy_mask만 적용해야 체크포인트와 아키텍처가 일치한다.
-        redundancy_mask = _build_redundancy_mask(combined_redundancy, spec)
-        print(f"[test_p1] combined-redundancy-json 자동 적용(p1v2_summary.json): {combined_redundancy_json} "
-              f"(게이트 출력 0-강제만 적용, {int((~redundancy_mask).sum().item())}개 (시나리오,HI) 조합 배제)")
-
-    return SimpleNamespace(
-        spec=spec, train_ds=train_ds, val_ds=val_ds, test_ds=test_ds, norm=norm,
-        kernel_hi_counts=kernel_hi_counts, kernel_costs_by_scen=kernel_costs_by_scen,
-        redundancy_mask=redundancy_mask,
-    )
+    return SimpleNamespace(spec=spec, train_ds=train_ds, val_ds=val_ds, test_ds=test_ds, norm=norm)
 
 
 def _build_shared_mask(spec, summary: dict) -> torch.Tensor | None:
@@ -300,9 +241,6 @@ def _build_and_load_model(cfg: dict, data: SimpleNamespace, shared_hi_mask,
         d_head=cfg["model"]["d_head"], dropout=cfg["model"]["dropout"],
         spec=data.spec, model_cfg=p1_model_cfg,
         shared_hi_mask=shared_hi_mask,
-        kernel_hi_counts=data.kernel_hi_counts,
-        kernel_hi_costs=data.kernel_costs_by_scen,
-        redundancy_mask=data.redundancy_mask,
     ).to(device)
     model.load_state_dict(ckpt["model_state"], strict=True)
     model.eval()
@@ -314,8 +252,6 @@ def _run_evaluation(model: SCRModel, device: torch.device, data: SimpleNamespace
     """oracle 평가를 실행하고 scatter/error-heatmap/capacity-curve/HI-중요도 플롯까지 전부 저장한다."""
     spec = data.spec
     test_ds = data.test_ds
-    if hasattr(test_ds, "x_kernel"):
-        test_ds = _KernelAugmentedDataset(test_ds)
 
     rep_cells = P.ACTIVE_REP_CELLS or _pick_rep_cells(test_ds, cfg, 5)
     print(f"[test_p1] rep_cells: {rep_cells}")
@@ -342,7 +278,7 @@ def main() -> None:
     args = _parse_args()
     run = _resolve_run_and_config(args.run_dir)
     ckpt_info = _load_checkpoint(run.run_dir)
-    data = _build_dataset_and_kernel(run.cfg, run.summary)
+    data = _build_dataset(run.cfg)
     shared_hi_mask = _build_shared_mask(data.spec, run.summary)
     model = _build_and_load_model(run.cfg, data, shared_hi_mask, run.device, ckpt_info.ckpt)
     result = _run_evaluation(model, run.device, data, run.cfg, run.run_dir)
@@ -471,9 +407,7 @@ _CATEGORY_COLORS = {
 
 def _rank_scores(names: list[str], probs: list[float]) -> dict[str, float]:
     """이름 목록을 gate_prob 내림차순으로 정렬해 rank 1(최상위)~N(최하위)을 매기고,
-    score = (N - rank + 1) / N 로 정규화한다(1위=1.0, 꼴찌=1/N). N이 시나리오/시드마다
-    달라도(커널 HI는 K_s가 제각각) 0~1 스케일로 비교 가능하게 하는 게 목적
-    (plot_kernel_group_recipe.py의 _category_of/_strip_seg_suffix와 같은 명명 규칙 재사용)."""
+    score = (N - rank + 1) / N 로 정규화한다(1위=1.0, 꼴찌=1/N) — N과 무관한 0~1 스케일."""
     n = len(names)
     order = sorted(range(n), key=lambda i: -probs[i])
     scores = {}
@@ -483,21 +417,9 @@ def _rank_scores(names: list[str], probs: list[float]) -> dict[str, float]:
 
 
 def _plot_hi_importance_ranking(run_dir: Path, figures_dir: Path, spec) -> None:
-    """gates/regression_HIs.json(raw)·regression_kernel_HIs.json(kernel)의 시나리오별
-    gate_prob 랭킹에 선형가중치(1위=1.0~꼴찌=1/N, 시나리오/커널폭 무관 0~1 정규화)를 매겨
-    "평균(raw) / 자체값(kernel) 중요도 점수"를 계산하고, HI 전체를 이 점수로 정렬한
-    가로 막대 2개(raw/kernel)를 그린다.
-
-    raw HI는 전 시나리오에 공통 카탈로그(N_HI개)로 존재하므로, 시나리오 접미사를 뗀
-    "개념 이름"(예: stat_v_mean_cw)별로 각 시나리오에서 받은 점수를 평균한다 — 결과는
-    "이 HI가 시나리오를 막론하고 평균적으로 얼마나 상위권에 뽑히는가"가 된다.
-    kernel HI는 이름 자체가 시나리오 전용(kernel_{seg}_g{gi})이라 여러 시나리오에
-    걸쳐 존재하지 않으므로 평균이 아니라 자기 시나리오 내 점수를 그대로 쓴다 —
-    막대는 색으로 소속 시나리오를 구분해 한 그림에 모아 랭킹만 매긴다.
-
-    2026-09-21 신규(사용자 요청) — 커널 게이트가 시나리오별 own-scenario 폭(K_s)으로
-    좁혀져 있어(scr_model.py _apply_scen_kernel_gate) 원본 커널 후보 수가 시나리오/시드마다
-    다른데, rank/N 정규화라 그 폭 차이와 무관하게 직접 비교 가능하다."""
+    """gates/regression_HIs.json의 시나리오(방향)별 gate_prob 랭킹에 선형가중치(1위=1.0~꼴찌=1/N)를
+    매겨, 시나리오 접미사를 뗀 "개념 이름"(예: stat_v_mean_cw)별로 평균한 중요도 점수로 HI 전체를
+    정렬한 가로 막대를 그린다 — "이 HI가 방향을 막론하고 평균적으로 얼마나 상위권에 뽑히는가"."""
     if not _HAS_MPL:
         return
     for _font in ("Malgun Gothic", "AppleGothic", "NanumGothic"):
@@ -506,7 +428,6 @@ def _plot_hi_importance_ranking(run_dir: Path, figures_dir: Path, spec) -> None:
             break
     plt.rcParams["axes.unicode_minus"] = False
     raw_path = run_dir / "gates" / "regression_HIs.json"
-    kernel_path = run_dir / "gates" / "regression_kernel_HIs.json"
     if not raw_path.exists():
         print(f"[test_p1] {raw_path} 없음 — HI 중요도 랭킹 플랏 스킵")
         return
@@ -530,28 +451,8 @@ def _plot_hi_importance_ranking(run_dir: Path, figures_dir: Path, spec) -> None:
     raw_avg = {c: sum(v) / len(v) for c, v in raw_scores_by_concept.items()}
     raw_sorted = sorted(raw_avg.items(), key=lambda kv: -kv[1])
 
-    # kernel: 이름이 이미 시나리오 전용이라 시나리오별 점수를 그대로 모아 합침
-    kernel_sorted: list[tuple[str, float, str]] = []  # (name, score, seg_name)
-    if kernel_path.exists():
-        kernel_json = json.loads(kernel_path.read_text(encoding="utf-8"))
-        for s in range(spec.n_scenarios):
-            seg_name = kernel_json.get(f"seg_{s}_seg_name")
-            names = kernel_json.get(f"seg_{s}_names")
-            probs = kernel_json.get(f"seg_{s}_probs")
-            if not names:
-                continue
-            scores = _rank_scores(names, probs)
-            kernel_sorted.extend((n, scores[n], seg_name) for n in names)
-        kernel_sorted.sort(key=lambda t: -t[1])
-
-    seg_colors = {name: plt.get_cmap("tab10")(i % 10)
-                  for i, name in enumerate(spec.scenario_names)}
-
     n_raw = len(raw_sorted)
-    n_ker = len(kernel_sorted)
-    fig, (ax_raw, ax_ker) = plt.subplots(
-        1, 2, figsize=(13, max(4.0, 0.16 * max(n_raw, n_ker, 1))),
-    )
+    fig, ax_raw = plt.subplots(1, 1, figsize=(6.5, max(4.0, 0.16 * max(n_raw, 1))))
 
     if raw_sorted:
         y = np.arange(n_raw)
@@ -568,23 +469,6 @@ def _plot_hi_importance_ranking(run_dir: Path, figures_dir: Path, spec) -> None:
         ax_raw.legend(handles=cat_handles, loc="lower right", fontsize=7.5, title="카테고리", title_fontsize=7.5)
     else:
         ax_raw.axis("off")
-
-    if kernel_sorted:
-        y = np.arange(n_ker)
-        vals = [v for _, v, _ in kernel_sorted]
-        colors = [seg_colors[seg] for _, _, seg in kernel_sorted]
-        ax_ker.barh(y, vals, color=colors, height=0.8)
-        ax_ker.set_yticks(y)
-        ax_ker.set_yticklabels([n for n, _, _ in kernel_sorted], fontsize=6)
-        ax_ker.invert_yaxis()
-        ax_ker.set_xlabel("중요도 점수 (자기 시나리오 내 rank/N 정규화)")
-        ax_ker.set_title(f"kernel HI (n={n_ker}, 시나리오 {spec.n_scenarios}개 전부 모음)", fontsize=10.5, fontweight="bold")
-        seg_handles = [plt.Line2D([0], [0], marker="s", color="w", markerfacecolor=col, markersize=8, label=name)
-                       for name, col in seg_colors.items()]
-        ax_ker.legend(handles=seg_handles, loc="lower right", fontsize=7.5, title="시나리오", title_fontsize=7.5)
-    else:
-        ax_ker.axis("off")
-        ax_ker.set_title("kernel HI (없음)", fontsize=10.5)
 
     fig.suptitle(f"HI 중요도 랭킹 — {run_dir.name}", fontsize=12.5, fontweight="bold")
     fig.tight_layout(rect=(0, 0, 1, 0.97))

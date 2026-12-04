@@ -5,15 +5,12 @@ SCR composite loss.
 
 L0_penalty: 방향 게이트별 E[활성 HI 비용] 합 / n_scenarios(또는 l0_norm_constant).
   P(HI_i active in gate s) = p_scen_i (방향 게이트 확률).
-  2026-09-18부터 scen_kernel_gates(커널 HI)도 동일 lambda_l0로 패널티에 합산됨 — 예전엔
-  raw HI만 계산해 커널 게이트에 희소화 압력이 전혀 없었음(docs/260917_RESULTS.md).
-  커널별 비용은 model.kernel_hi_costs가 있으면 그 커널을 만든 멤버 raw HI
-  카테고리(stat/diff/lfp/morph) 비용의 평균을 쓰고, 없으면 균일 비용 1.0.
   2026-12-04 R1: 분류기 CE 항과 분류용 게이트 확률 결합을 제거했다.
+  2026-12-04 R2: 커널 HI 게이트 L0 항을 제거했다.
 
 hi_cost_weighted(2026-09-19, 기본 False로 전환): True면 raw HI는 CATEGORY_COSTS
-(stat/diff/lfp/morph), 커널 HI는 멤버 카테고리 비용 평균으로 L0 페널티를 가중한다.
-False(기본)면 raw/커널 전부 균일 비용 1.0 — 순수 "활성 게이트 개수"만 페널티가 된다.
+(stat/diff/lfp/morph)로 L0 페널티를 가중한다.
+False(기본)면 전부 균일 비용 1.0 — 순수 "활성 게이트 개수"만 페널티가 된다.
 raw HI 카테고리 비용이 `4_hi_analysis/hi_profile/hi_timing_cost.json` 실측치로
 바뀌면서(stat이 diff/lfp보다 훨씬 비싸게 나옴 — 실측 알고리즘 복잡도 때문이지 "카테고리"
 자체의 문제가 아님, 논의 진행 중) 이 항을 잠깐 끄고 검증하기 위해 하위호환 토글로
@@ -44,7 +41,6 @@ class SCRLoss(nn.Module):
         lambda_l0: float = 0.01,
         l0_norm_constant: int | None = None,
         hi_cost_weighted: bool = False,
-        kernel_l0_scale: float = 1.0,
         soh_bin_edges: list[float] | None = None,
         soh_bin_weights: list[float] | None = None,
         hl_edges: torch.Tensor | None = None,
@@ -55,10 +51,6 @@ class SCRLoss(nn.Module):
         self.lambda_l0 = lambda_l0
         self.l0_norm_constant = l0_norm_constant  # None(기본)이면 n_scenarios로 나눔(기존과 동일)
         self.hi_cost_weighted = hi_cost_weighted  # False(기본, 2026-09-19부터) → 균일 비용 1.0
-        # 2026-11-28: 회귀 커널 게이트 L0 배율. 1.0(기본) = 기존과 같음, 0.0 = 9/18 수정 전처럼
-        # 커널 게이트에 희소화 압력 없음(9/11 매트릭스 재현용).
-        self.kernel_l0_scale = float(kernel_l0_scale)
-
         costs = get_hi_cost_vector("dis_hi")
         self.register_buffer("cost_vec", torch.tensor(costs, dtype=torch.float32))
 
@@ -140,38 +132,10 @@ class SCRLoss(nn.Module):
         norm = self.l0_norm_constant if self.l0_norm_constant is not None else model.n_scenarios
         return penalty + raw_penalty / norm
 
-    def _kernel_hi_penalty(self, model: nn.Module, device: torch.device) -> torch.Tensor:
-        """커널 융합 HI(scen_kernel_gates) L0 페널티 — 게이트 확률 자체가 활성 확률이다.
-        hi_cost_weighted=True고 model.kernel_hi_costs가 있으면(kernel.py의 f["cost"] —
-        그 커널을 만든 멤버 raw HI들의 카테고리 비용 평균) 그 값으로 가중, 아니면 균일
-        비용 1.0. scen_kernel_gates가 없으면 기여 없음(0). raw HI 조기반환(고정 마스크)과
-        무관하게 항상 계산한다 — 커널 게이트는 고정 마스크 개념이 없는 학습 가능 게이트라서."""
-        penalty = torch.zeros(1, device=device)
-        kernel_gates = getattr(model, "scen_kernel_gates", None)
-        if kernel_gates is None:
-            return penalty
-
-        # 2026-09-19: hi_cost_weighted=False(기본)면 kernel_hi_costs가 있어도 무시하고
-        # 균일 비용 1.0 — raw HI 쪽과 토글을 맞춘다.
-        kernel_costs = getattr(model, "kernel_hi_costs", None) if self.hi_cost_weighted else None
-        kernel_penalty = torch.zeros(1, device=device)
-        for s, gate in enumerate(kernel_gates):
-            p = gate.gate_prob()
-            if kernel_costs is not None:
-                c = torch.tensor(kernel_costs[s], dtype=p.dtype, device=p.device)
-                kernel_penalty = kernel_penalty + (c * p).sum()
-            else:
-                kernel_penalty = kernel_penalty + p.sum()
-        _n_scen = model.n_scenarios
-        norm = self.l0_norm_constant if self.l0_norm_constant is not None else _n_scen
-        penalty = penalty + self.kernel_l0_scale * kernel_penalty / norm
-        return penalty
-
     def _l0_penalty(self, model: nn.Module) -> torch.Tensor:
-        """L0 penalty = raw HI 몫(_raw_hi_penalty) + 커널 HI 몫(_kernel_hi_penalty)."""
+        """L0 penalty = 방향 게이트 raw HI 몫(_raw_hi_penalty)."""
         device = self.cost_vec.device
         eff_cost_vec = self.cost_vec if self.hi_cost_weighted else torch.ones_like(self.cost_vec)
 
         penalty = self._raw_hi_penalty(model, eff_cost_vec, device)
-        penalty = penalty + self._kernel_hi_penalty(model, device)
         return penalty.squeeze()

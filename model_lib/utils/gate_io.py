@@ -7,7 +7,7 @@ Stage0 학습 루프 등)는 git 히스토리에만 남아있다.
 
 2026-10-02: 시각화 함수 `_plot_gate_probs`는 8_train/plot.py로 옮겼다 — 이 파일은
 이제 JSON 저장/로드 전용(다른 Step들이 plot.py를 스텝 폴더 로컬로 두는 관례와
-맞추기 위함, 6_synergy/plot.py·7_kernel/plot.py 참고). train.py는
+맞추기 위함). train.py는
 `from plot import _plot_gate_probs, _plot_loss_curves`로 가져다 쓴다.
 """
 
@@ -64,14 +64,9 @@ def _save_scen_masks_to_json(
     model: SCRModel,
     json_path: Path,
     hi_cols_by_seg: dict[int, list[str]],
-    gates=None,
 ) -> None:
-    """Phase 1: 시나리오별 gate_prob 전체 랭킹을 저장.
-
-    gates: 기본 None이면 model.scen_gates(raw HI) 사용 — 기존과 100% 동일 동작.
-    model.scen_kernel_gates를 넘기면 커널 융합 HI 블록(kernel.py)의
-    랭킹을 같은 형식으로 저장할 수 있다(train.py에서 재사용)."""
-    gates = gates if gates is not None else model.scen_gates
+    """Phase 1: 시나리오별 gate_prob 전체 랭킹을 저장."""
+    gates = model.scen_gates
     out = {}
     seg_names = model.spec.scenario_names
     for s in range(model.n_scenarios):

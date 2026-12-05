@@ -16,11 +16,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _lib as L  # noqa: E402
 
 GROUP_NAMES = {"S": "정적", "U": "단위(합성 배치)", "C": "체크포인트 재현(단계 0 run 6개)", "T": "학습 재현(14에폭)",
-               "E": "파이프라인 실행", "D": "하류 스크립트", "H": "무결성"}
+               "E": "파이프라인 실행", "D": "하류 스크립트", "X": "Step 4 추출 재실행", "H": "무결성"}
 TITLES = {
     "R0": "자기완결화 + 기준값 저장", "R1": "분류기 제거", "R2": "7_kernel + 결합 다중공선성 제거",
     "R3": "6_synergy + 시너지 다중공선성 제거", "R4": "5_interaction(공유 게이트) 제거", "R5": "정리",
-    "R6": "폴더 번호 재정렬",
+    "R6": "폴더 번호 재정렬", "R7": "세그멘터 정리 + 모델 잔재 제거",
 }
 e = html.escape
 
@@ -62,7 +62,7 @@ def card(stage: str, excerpt: str, commit: str, note: str) -> str:
         return f'{rep["timing_s"].get("T/E" if g == "T" else g, 0) / 60:.1f}분'
     grows = "".join(
         f'<tr><td class="k">{g} {e(GROUP_NAMES.get(g, g))}</td><td class="num">{groups[g][0]}/{groups[g][1]}</td>'
-        f'<td class="num">{_t(g)}</td></tr>' for g in "SUCTEDH" if g in groups)
+        f'<td class="num">{_t(g)}</td></tr>' for g in "SUXCTEDH" if g in groups)
     items = "".join(
         f'<tr><td class="mono">{e(i["id"])}</td><td>{e(i["name"])}</td>'
         f'<td>{"정보" if i["info"] else ("통과" if i["ok"] else "실패")}</td>'

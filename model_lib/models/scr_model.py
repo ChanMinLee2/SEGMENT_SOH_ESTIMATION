@@ -32,14 +32,12 @@ class SCRModel(nn.Module):
     Args:
         d_head           : hidden dim for capacity head
         dropout          : dropout rate
-        scen_masks       : fixed bool (n_scenarios, N_HI) for direction gates (test)
     """
 
     def __init__(
         self,
         d_head: int = 128,
         dropout: float = 0.1,
-        scen_masks: Optional[torch.Tensor] = None,           # (n_scenarios, N_HI) bool
         model_cfg: Optional[dict] = None,  # regression_model 선택 등
         spec=None,   # ScenarioSpec | None  (None → noscen_spec(), 방향 2개)
     ):
@@ -62,7 +60,7 @@ class SCRModel(nn.Module):
             bad.append(f"noscen spec(시나리오 2개·클래스 1개)이 아님(n_scenarios={self.n_scenarios})")
         if bad:
             raise ValueError("SCRModel(방향 게이트): " + "; ".join(bad))
-        self._build_scen_gates(scen_masks)
+        self._build_scen_gates()
 
         # Capacity head — input: scen_x (N_HI) || direction (1)
         # || cap_init (1) [|| q_ref (1)]. model_cfg["regression_model"]에 따라
@@ -83,17 +81,11 @@ class SCRModel(nn.Module):
             self.register_buffer("hl_edges", edges, persistent=False)
             self.register_buffer("hl_centers", (edges[:-1] + edges[1:]) / 2, persistent=False)
 
-    def _build_scen_gates(self, scen_masks: Optional[torch.Tensor]) -> None:
-        """Stage B — 방향(시나리오)별 게이트 (n_scenarios × N_HI)."""
-        if scen_masks is None:
-            self.scen_gates = nn.ModuleList([
-                HardConcreteGate(N_HI) for s in range(self.n_scenarios)
-            ])
-            self._fixed_scen = False
-        else:
-            self.register_buffer("_scen_masks_buf", scen_masks.float())
-            self.scen_gates = None
-            self._fixed_scen = True
+    def _build_scen_gates(self) -> None:
+        """방향(시나리오)별 게이트 (n_scenarios × N_HI)."""
+        self.scen_gates = nn.ModuleList([
+            HardConcreteGate(N_HI) for s in range(self.n_scenarios)
+        ])
 
     # ------------------------------------------------------------------
     # Gate helpers
@@ -120,21 +112,8 @@ class SCRModel(nn.Module):
     def _apply_scen_gate(
         self, x: torch.Tensor, scen_idx: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """raw HI(scen_gates, 폭 N_HI) 전용. Phase2는 고정 마스크(scen_masks)를 쓸 수 있어
-        그 경우만 별도 분기 — 학습 가능한 게이트일 때는 _apply_gate_list로 위임."""
-        if self._fixed_scen:
-            masked = torch.zeros_like(x)
-            z_out  = torch.zeros_like(x)
-            for s in range(self.n_scenarios):
-                sel = (scen_idx == s)
-                if sel.any():
-                    m = self._scen_masks_buf[s]
-                    n_sel = int(sel.sum().item())
-                    masked[sel] = x[sel] * m
-                    z_out[sel]  = m.unsqueeze(0).expand(n_sel, -1)
-        else:
-            masked, z_out = self._apply_gate_list(self.scen_gates, x, scen_idx)
-        return masked, z_out
+        """raw HI(scen_gates, 폭 N_HI) — 방향 게이트를 _apply_gate_list로 적용."""
+        return self._apply_gate_list(self.scen_gates, x, scen_idx)
 
     # ------------------------------------------------------------------
     # Forward
@@ -179,21 +158,6 @@ class SCRModel(nn.Module):
     # ------------------------------------------------------------------
     # Inference helpers
     # ------------------------------------------------------------------
-    @torch.no_grad()
-    def predict(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-        self.eval()
-        return self.forward(batch)
-
-    @torch.no_grad()
-    def get_selected_scen_his(self) -> dict[int, list[int]]:
-        """Returns {scen_idx: [active_hi_indices]}."""
-        if self._fixed_scen:
-            return {
-                s: self._scen_masks_buf[s].nonzero(as_tuple=False).squeeze(1).tolist()
-                for s in range(self.n_scenarios)
-            }
-        return {s: gate.active_indices() for s, gate in enumerate(self.scen_gates)}
-
     @torch.no_grad()
     def regression_effective_masks(self) -> torch.Tensor:
         """(n_scenarios, N_HI) 0/1 — 평가 모드에서 시나리오(방향)별로 회귀 입력에 실제 값이 들어가는 raw HI.

@@ -143,10 +143,8 @@ def _strip_seg_suffix(d: dict, seg: str) -> dict:
 
 
 def _build_scen_lookup(spec_names: list) -> dict:
-    """세그먼트 이름 → scen 코드(방향 부호 있는 정수). C._SEG_SCEN(qfrac류 표준
-    6-시나리오)에 전부 있으면 그대로, 아니면 이름 접두사(chg/dis)+등장순서로 계산."""
-    if all(s in C._SEG_SCEN for s in spec_names):
-        return {s: C._SEG_SCEN[s][0] for s in spec_names}
+    """세그먼트 이름 → scen 코드(방향 부호 있는 정수): 이름 접두사(chg/dis)+등장순서
+    (chg → 1, dis → -1)."""
     _chg_names = [s for s in spec_names if s.startswith("chg")]
     _dis_names = [s for s in spec_names if s not in _chg_names]
     return {

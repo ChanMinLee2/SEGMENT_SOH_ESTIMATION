@@ -6,8 +6,8 @@ hi_correlation.py(Step 4)가 쓰는 순수 데이터 정의 — 경로, 데이�
 constants 4파일 분리 — 로직은 logics.py, 그림은 plot.py, main()은
 hi_correlation.py가 이 모듈을 값 소스로 참조).
 
-HI_GROUPS/ALL_HI_KEYS/HI_LABELS/HI_GROUP_TAG는 여기 아래에서 q_frac_ref 표준
-6-시나리오(dis_hi/dis_mid/dis_lo/chg_lo/chg_mid/chg_hi) 기준으로 한 번 빌드해두지만,
+HI_GROUPS/HI_LABELS는 여기 아래에서 옛 6-구간 이름(dis_hi/dis_mid/dis_lo/chg_lo/chg_mid/
+chg_hi) 기준으로 한 번 빌드해두지만,
 hi_correlation.py::main()은 실행마다 logics.build_hi_groups()로 다시 빌드한 값을
 지역 변수로 써서 plot.py에 명시적으로 넘긴다(축 파라미터에 따라 세그먼트 이름이
 갈릴 수 있어 이 모듈의 초기값을 그대로 신뢰하면 안 됨) — 여기 있는 값은
@@ -146,16 +146,6 @@ CHG_SEGS = [
 ]
 ALL_SEGS = DIS_SEGS + CHG_SEGS
 
-# scen 코드 및 segment_id (0-indexed, 시간 순서: 충전 먼저 → 방전)
-_SEG_SCEN: "dict[str, tuple[int, int]]" = {
-    "chg_lo":  ( 1, 0),
-    "chg_mid": ( 2, 1),
-    "chg_hi":  ( 3, 2),
-    "dis_hi":  (-3, 3),
-    "dis_mid": (-2, 4),
-    "dis_lo":  (-1, 5),
-}
-
 # 세그먼트 HI 기본 이름 (접미사 제외) — 66개/구간 순서 고정
 _SEG_HI_BASES: list = (
     [f"stat_{k}"  for k in STAT_KEYS]  +
@@ -178,7 +168,6 @@ for _, _, _seg, _ in ALL_SEGS:
     for _k in MORPH_KEYS:
         _HI_META.append((f"morph_{_k}_{_seg}", _MORPH_LABELS[_k]))
 
-ALL_HI_KEYS = [k for k, _ in _HI_META]   # 6×66 = 396 (완전 사이클 Global HI 15개는 더 이상 계산 안 함)
 HI_LABELS   = {k: lbl for k, lbl in _HI_META}
 
 HI_GROUPS: "OrderedDict[str, list[str]]" = OrderedDict()
@@ -187,5 +176,3 @@ for _, _, _seg, _seg_lbl in ALL_SEGS:
     HI_GROUPS[f"{_seg} — Diff"]  = [f"diff_{k}_{_seg}"  for k in DIFF_KEYS]
     HI_GROUPS[f"{_seg} — LFP"]   = [f"lfp_{k}_{_seg}"   for k in LFP_KEYS]
     HI_GROUPS[f"{_seg} — Morph"] = [f"morph_{k}_{_seg}" for k in MORPH_KEYS]
-
-HI_GROUP_TAG = {k: gname for gname, keys in HI_GROUPS.items() for k in keys}

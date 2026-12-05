@@ -243,10 +243,7 @@ def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace) -
 
     if params.reg_loss == "hl_gauss":
         _set_hl_gauss_cfg(cfg["model"], data.train_ds.target)
-    # regression_model은 cfg["model"]에 저장된 값(v4는 항상 "mlp") 그대로 쓴다 — 다른
-    # 아키텍처(transformer 등)는 sanity-check용으로만 쓰이던 오버라이드라 제거함.
-    # (2026-09-27: with_raw_cnn/with_raw_flat 강제 오버라이드 삭제 — SCRModel이 이제
-    # model_cfg에서 두 키를 아예 읽지 않으므로 의미 없는 no-op이었다.)
+    # regression_model은 cfg["model"]에 저장된 값(기본 transformer) 그대로 쓴다.
     p1_model_cfg = dict(cfg["model"])
 
     model = SCRModel(

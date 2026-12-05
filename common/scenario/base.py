@@ -13,7 +13,6 @@ Segmenter: 모든 축 구현체가 상속하는 ABC.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -80,10 +79,6 @@ class ScenarioSpec:
                     return dir_idx, cls
         raise ValueError(f"scenario_id={scenario_id} not found in routing {self.routing}")
 
-    def direction_class_to_scenario(self, dir_idx: int, latent_class: int) -> int:
-        """(dir_idx, latent_class) → scenario_id."""
-        return self.routing[dir_idx][latent_class]
-
     # ------------------------------------------------------------------
     # 직렬화
     # ------------------------------------------------------------------
@@ -116,17 +111,6 @@ class ScenarioSpec:
             classifier_default=data["classifier_default"],
             params=data.get("params", {}),
         )
-
-    def hash(self) -> str:
-        """구조적 동일성 비교용 16자 SHA-256 prefix."""
-        canon = json.dumps({
-            "axis":           self.axis,
-            "n_scenarios":    self.n_scenarios,
-            "scenario_names": self.scenario_names,
-            "n_classes":      self.n_classes,
-            "routing":        self.routing,
-        }, sort_keys=True)
-        return hashlib.sha256(canon.encode()).hexdigest()[:16]
 
 
 # ---------------------------------------------------------------------------

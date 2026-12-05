@@ -69,13 +69,6 @@ MORPH_KEYS: list[str] = [
     "vt_dtw", "vq_dtw", "ve_dtw", "vt_frec", "vq_frec", "ve_frec",
 ]
 
-# ── 원시 세그먼트 곡선 (CNN 입력) ────────────────────────────────────────────
-# 세그먼트의 V/I 시계열을 q_frac [0,1] 그리드에 리샘플한 고정 길이.
-# hi_correlation.py(데이터 생성)와 segment_dataset.py(로더)가 공유하는 단일 상수.
-RAW_N: int = 48       # 리샘플 포인트 수
-RAW_CH: int = 3       # 채널 수: [V, I(signed), t_rel] — docs/260803_RESULTS.md §10.1/§10.10
-
-
 # Computation cost by category (used in L0 loss).
 # 2026-09-19: 4_hi_analysis/hi_profile/hi_timing_cost.json의 실측 category_mean_us
 # (세그먼트 1개당 평균 처리 시간, µs)를 morph=1.0 기준으로 정규화한 값으로 교체 —
@@ -91,16 +84,6 @@ CATEGORY_COSTS: dict[str, float] = {
     "lfp":   0.2995,
     "morph": 1.0,
 }
-
-
-def _make_seg_prefix(seg: str) -> dict[str, str]:
-    """stat_{key}_{seg} naming used in wide pkl format."""
-    return {
-        "stat":  f"stat_{{key}}_{seg}",
-        "diff":  f"diff_{{key}}_{seg}",
-        "lfp":   f"lfp_{{key}}_{seg}",
-        "morph": f"morph_{{key}}_{seg}",
-    }
 
 
 def _iter_included_hi_keys():

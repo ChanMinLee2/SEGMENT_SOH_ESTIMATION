@@ -1,8 +1,7 @@
 """
 cap_heads.py — Capacity Head 팩토리.
 
-Phase 2에서 yaml의 model.regression_model 값에 따라 회귀 헤드를 교체한다.
-Phase 1은 항상 MLPHead (build_cap_head 호출 시 model_cfg 미전달).
+model_cfg["regression_model"] 값에 따라 회귀 헤드를 고른다(기본 transformer, parameters.py P1_MODEL_CONFIG).
 
 지원 모델:
   mlp            : 기본 MLP 2-hidden-layer
@@ -10,7 +9,7 @@ Phase 1은 항상 MLPHead (build_cap_head 호출 시 model_cfg 미전달).
   i_transformer  : Inverted Transformer — 입력 피처 전부가 독립 토큰 (feature-wise attention)
   resnet_tab     : ResNet for tabular (Gorishniy et al., NeurIPS 2021) — skip-connection blocks
 
-입력 = 방향 게이트를 통과한 raw HI 블록(N_HI) [+ cnn] + direction + cap_init [+ q_ref].
+입력 = 방향 게이트를 통과한 raw HI 블록(N_HI) + direction + cap_init [+ q_ref].
 """
 
 from __future__ import annotations
@@ -21,9 +20,6 @@ import torch.nn as nn
 from utils.hi_schema import N_HI, get_hi_category_counts
 
 _HEAD_IN = N_HI + 1 + 1  # raw HI 블록 + direction + cap_init
-_D_CNN = 3  # RawCNN 출력 차원 — 3개 의미고정 스칼라 [h_scen,h_intensity,h_soh]
-            # (docs/260803_RESULTS.md §10, 이전 d_out=64 "HI와 정렬" 설계에서 전환)
-_HEAD_IN_WITH_CNN = N_HI + _D_CNN + 1 + 1
 
 
 # ---------------------------------------------------------------------------
@@ -72,8 +68,6 @@ class TransformerHead(nn.Module):
     """
     입력을 semantic 토큰으로 분할해 Transformer Encoder에 입력한다.
       Token 0: scen_x   (N_HI)  — 방향 게이트 출력(raw HI 블록)
-      Token 1: (with_raw_cnn=True) cnn_emb (3-dim) — raw V/I/t CNN 임베딩
-               [h_scen,h_intensity,h_soh], 쪼개지 않고 통째로 한 토큰(docs/260803_RESULTS.md §10)
       마지막 Token: meta (2-dim) — direction + cap_init
 
     각 토큰을 d_model로 선형 투영 후 TransformerEncoder → mean pool → 스칼라 출력.
@@ -94,7 +88,6 @@ class TransformerHead(nn.Module):
         n_layers: int = 2,
         d_ff: int = 256,
         dropout: float = 0.1,
-        with_raw_cnn: bool = False,
         hi_tokens: str = "block",
         readout: str = "mean",
         attn_off: bool = False,
@@ -107,7 +100,6 @@ class TransformerHead(nn.Module):
             raise ValueError(f"tr_readout은 'mean' | 'cls' (받은 값: {readout!r})")
         if attn_off and readout == "cls":
             raise ValueError("tr_attn_off=True는 tr_readout='mean'과만 쓸 수 있습니다(CLS가 다른 토큰을 못 봄).")
-        self.with_raw_cnn = with_raw_cnn
         self.hi_tokens = hi_tokens
         self.readout = readout
         self.attn_off = attn_off
@@ -120,7 +112,6 @@ class TransformerHead(nn.Module):
             self.scen_embed = nn.Linear(N_HI, d_model)
         self.cls_token = nn.Parameter(torch.randn(1, 1, d_model) * 0.02) if readout == "cls" else None
         self.meta_embed  = nn.Linear(2, d_model)
-        self.cnn_embed   = nn.Linear(_D_CNN, d_model) if with_raw_cnn else None
 
         enc_layer = nn.TransformerEncoderLayer(
             d_model=d_model,
@@ -134,7 +125,7 @@ class TransformerHead(nn.Module):
         self.output  = nn.Linear(d_model, n_out)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # x: (B, N_HI [+3] + 2)
+        # x: (B, N_HI + 2)
         if self.hi_tokens == "category":
             tokens, start = [], 0
             for n, emb in zip(self.cat_sizes, self.cat_embeds):
@@ -146,11 +137,6 @@ class TransformerHead(nn.Module):
             t1 = self.scen_embed(scen_x).unsqueeze(1)         # (B, 1, d)
             tokens = [t1]
             offset = N_HI
-
-        if self.with_raw_cnn:
-            cnn_emb = x[:, offset: offset + _D_CNN]           # (B, 3)
-            offset += _D_CNN
-            tokens.append(self.cnn_embed(cnn_emb).unsqueeze(1))
 
         meta = x[:, offset:]                                  # (B, 2)
         tokens.append(self.meta_embed(meta).unsqueeze(1))
@@ -189,16 +175,8 @@ class ITransformerHead(nn.Module):
         n_layers: int = 2,
         d_ff: int = 256,
         dropout: float = 0.1,
-        with_raw_cnn: bool = False,
     ):
         super().__init__()
-        if with_raw_cnn:
-            raise NotImplementedError(
-                "i_transformer + with_raw_cnn은 아직 미구현입니다 — cnn_emb(64D)를 개별 "
-                "스칼라 토큰 64개로 쪼갤지, 압축된 임베딩 하나로 넣을지 설계가 필요합니다 "
-                "(REGRESSION_UPGRADE.md §5 표 참조). 현재는 mlp/transformer/resnet_tab만 "
-                "with_raw_cnn을 지원합니다."
-            )
         self.n_feat = _HEAD_IN  # raw HI + meta 2
         self.value_proj = nn.Linear(1, d_model)             # scalar → d_model
         self.feat_emb   = nn.Embedding(self.n_feat, d_model)  # 피처 ID positional emb
@@ -299,7 +277,7 @@ def build_cap_head(model_cfg: dict, d_head: int = 128, dropout: float = 0.1) -> 
     model_cfg 가 비어 있거나 키가 없으면 MLPHead (Phase 1 기본 동작).
 
     Args:
-        model_cfg   : cfg["model"] 딕셔너리 (scr.yaml의 model: 섹션)
+        model_cfg   : cfg["model"] 딕셔너리 (parameters.py P1_MODEL_CONFIG["model"])
         d_head      : MLP hidden dim 또는 Transformer d_model / ResNet block width
         dropout     : dropout rate (yaml model.dropout)
     """
@@ -308,8 +286,6 @@ def build_cap_head(model_cfg: dict, d_head: int = 128, dropout: float = 0.1) -> 
     n_heads  = model_cfg.get("tr_n_heads",  4)
     n_layers = model_cfg.get("tr_n_layers", 2)
     d_ff     = model_cfg.get("tr_d_ff",     d_head * 2)
-
-    with_raw_cnn  = bool(model_cfg.get("with_raw_cnn", False))
 
     # soc_ref_to_regression(ACTIVE_SOC_REF_TO_REGRESSION, 2026-10-20) — cap_head 입력에
     # q_ref(참조용량, z-scored) 스칼라 1칸을 추가. 토큰/임베딩 폭이 하드코딩된
@@ -329,7 +305,7 @@ def build_cap_head(model_cfg: dict, d_head: int = 128, dropout: float = 0.1) -> 
     if n_out > 1 and rtype != "transformer":
         raise NotImplementedError(f"reg_loss='hl_gauss'는 아직 transformer 헤드만 지원합니다 (rtype={rtype}).")
 
-    head_in = _HEAD_IN_WITH_CNN if with_raw_cnn else _HEAD_IN
+    head_in = _HEAD_IN
     if soc_ref:
         head_in += 1
 
@@ -342,7 +318,6 @@ def build_cap_head(model_cfg: dict, d_head: int = 128, dropout: float = 0.1) -> 
         return TransformerHead(
             d_model=d_head, n_heads=n_heads,
             n_layers=n_layers, d_ff=d_ff, dropout=dropout,
-            with_raw_cnn=with_raw_cnn,
             hi_tokens=model_cfg.get("tr_hi_tokens", "block"),
             readout=model_cfg.get("tr_readout", "mean"),
             attn_off=bool(model_cfg.get("tr_attn_off", False)),
@@ -353,7 +328,6 @@ def build_cap_head(model_cfg: dict, d_head: int = 128, dropout: float = 0.1) -> 
         return ITransformerHead(
             d_model=d_head, n_heads=n_heads,
             n_layers=n_layers, d_ff=d_ff, dropout=dropout,
-            with_raw_cnn=with_raw_cnn,
         )
 
     if rtype == "resnet_tab":

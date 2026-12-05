@@ -7,8 +7,6 @@
 
 각 사용처는:
     from data_directories import DATA_4_HI_ROOT
-또는(model_lib/*.py나 5_train/*.py처럼 PROJECT_ROOT와 join되는 상대경로 문자열이 필요한 경우):
-    from data_directories import DATA_4_HI_ROOT_STR
 """
 
 from __future__ import annotations
@@ -22,17 +20,9 @@ _D_ROOT = Path(r"D:\chanminLee\LFP_SOH_prediction_v2")
 # (DATA_4_HI_ROOT 등)로 커버되지 않는, 드라이브 루트 자체가 필요한 극소수 사용처 전용.
 EXTERNAL_DATA_ROOT = _D_ROOT
 
-# _2_data_clean: 2026-08-08 실사조사 결과 코드 어디서도 참조하지 않는 레거시 데이터로
-# 확인됨(2_preprocess/preprocess.py 실제 출력은 이미 _4_data_hi/clean 밑에 통합돼 있음).
-# 여기 상수는 문서화 목적으로만 남겨둔다 — 실제로 참조하는 코드는 없다.
-DATA_2_CLEAN_ROOT = _D_ROOT / "_2_data_clean"
-
-# _4_data_hi: 전처리 완료본(clean/clean_noshape) + 축별 세그먼트/사이클 추출 결과.
+# _4_data_hi: 전처리 완료본(clean) + 축별 세그먼트/사이클 추출 결과.
+# (_2_data_clean은 코드가 안 쓰는 옛 데이터 — 2_preprocess 출력은 _4_data_hi/clean)
 DATA_4_HI_ROOT = _D_ROOT / "_4_data_hi"
-# segment_dataset.py의 `PROJECT_ROOT / data_cfg["seg_data_dir"]` 같은 join에 쓰기 위한
-# 슬래시 문자열 버전 — pathlib는 join 우변이 절대경로면 좌변(PROJECT_ROOT)을 무시하고
-# 우변을 그대로 쓰므로, 이 문자열을 상대경로 자리에 넣으면 PROJECT_ROOT 무관하게 D로 간다.
-DATA_4_HI_ROOT_STR = str(DATA_4_HI_ROOT).replace("\\", "/")
 
 # 4_hi_analysis 내부 pkl 캐시(hi_features*.pkl, outputs/**/*.pkl) — .py 코드 파일은
 # 그대로 C:(임포트·실행 위치)에 있고, 이 상수는 그 코드가 저장/조회하는 pkl 캐시 위치만

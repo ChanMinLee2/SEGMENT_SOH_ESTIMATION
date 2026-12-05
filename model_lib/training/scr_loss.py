@@ -108,17 +108,13 @@ class SCRLoss(nn.Module):
     def _raw_hi_penalty(
         self, model: nn.Module, eff_cost_vec: torch.Tensor, device: torch.device,
     ) -> torch.Tensor:
-        """raw HI L0 페널티 — 방향 게이트 확률 합. 게이트가 고정 마스크(test)면 기여 없음(0)."""
-        penalty = torch.zeros(1, device=device)
-        if model._fixed_scen:
-            return penalty
-
+        """raw HI L0 페널티 — 방향 게이트 확률 합 ÷ 정규화 상수(None이면 게이트 수)."""
         raw_penalty = torch.zeros(1, device=device)
         for gate in model.scen_gates:
             p_scen = gate.gate_prob()
             raw_penalty = raw_penalty + (eff_cost_vec * p_scen).sum()
         norm = self.l0_norm_constant if self.l0_norm_constant is not None else model.n_scenarios
-        return penalty + raw_penalty / norm
+        return raw_penalty / norm
 
     def _l0_penalty(self, model: nn.Module) -> torch.Tensor:
         """L0 penalty = 방향 게이트 raw HI 몫(_raw_hi_penalty)."""

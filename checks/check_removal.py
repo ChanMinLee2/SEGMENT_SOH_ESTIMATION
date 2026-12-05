@@ -141,12 +141,30 @@ STAGE_SPEC: dict[str, dict] = {
         metrics_gone=[],
         split_json_gone=[],
     ),
+    "R8": dict(
+        title="안 쓰이는 로직 정리(CNN 입력·고정 마스크·분류 라벨·안 읽히는 설정)",
+        tokens=["with_raw_cnn", "_D_CNN", "cnn_embed", "\"x_raw\"", "self.x_raw", "include_raw", "_build_raw_tensor",
+                "_stack_raw_col", "RAW_N", "RAW_CH", "_fixed_scen", "_scen_masks_buf", "get_selected_scen_his",
+                "active_indices", "dataset_id", "level_true", "_id_to_lvl", "drop_last", "strip_legacy",
+                "_TOP_KEYS", "_make_seg_prefix", "direction_class_to_scenario", "N_HI_CHOICES",
+                "DATA_2_CLEAN_ROOT", "DATA_4_HI_ROOT_STR", "skip_shape", "SKIP_SHAPE", "clean_noshape",
+                "_SEG_SCEN", "HI_GROUP_TAG", "common.split", "test_ratio", "min_cycles_per_cell", "io_workers",
+                "rep_cells_per_dataset"],
+        removed_paths=["common/split.py"],
+        param_keys=["N_HI_CHOICES", "FIXED_SKIP_SHAPE"],
+        cfg_keys=["data.test_ratio", "data.min_cycles_per_cell", "data.io_workers", "evaluation"],
+        log_cols=[],
+        summary_keys=[],
+        files_gone=[],
+        metrics_gone=["test.oracle.breakdown.level_all"],
+        split_json_gone=[],
+    ),
 }
 
 STEPS_EXPECTED = {
     "R0": [1, 2, 3, 4, 5, 6, 7, 8, 9], "R1": [1, 2, 3, 4, 5, 6, 7, 8, 9], "R2": [1, 2, 3, 4, 5, 6, 8, 9],
     "R3": [1, 2, 3, 4, 5, 8, 9], "R4": [1, 2, 3, 4, 8, 9], "R5": [1, 2, 3, 4, 8, 9], "R6": [1, 2, 3, 4, 5, 6],
-    "R7": [1, 2, 3, 4, 5, 6],
+    "R7": [1, 2, 3, 4, 5, 6], "R8": [1, 2, 3, 4, 5, 6],
 }
 
 
@@ -183,6 +201,8 @@ def scan_files(stage: str, token_stage: str | None = None) -> list[Path]:
         files += [L.ROOT / "4_hi_analysis" / "logics.py", L.ROOT / "4_hi_analysis" / "hi_correlation.py",
                   L.ROOT / "3_integrity" / "test_qfref_hold.py", L.ROOT / "3_integrity" / "plot_qfref_noise_offset.py",
                   L.ROOT / "data_directories.py"]
+    if token_stage is not None and L.stage_idx(token_stage) >= 8:
+        files += [L.ROOT / "2_preprocess" / "preprocess.py", L.ROOT / "4_hi_analysis" / "constants.py"]
     for d in dirs:
         base = L.ROOT / d
         if base.exists():

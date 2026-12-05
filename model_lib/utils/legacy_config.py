@@ -8,8 +8,6 @@ legacy_config.py — 옛(시나리오·분류기) run 설정 호환 규칙. 옛 
 
 from __future__ import annotations
 
-import copy
-
 _ANY = object()   # 값과 무관하게 무시(현재 동작에 영향 없는 키)
 
 # section -> {key: noscen 의미의 값 | _ANY}
@@ -20,13 +18,11 @@ _MODEL_KEYS = {
     "l0_separate": False,
     "d_probe": _ANY,                       # 분류 헤드 폭 — 헤드가 없으므로 무관
     "scen_head_embed": False,              # 시나리오별 회귀 헤드 투영(R7에서 제거)
+    "with_raw_cnn": False,                 # 원시 곡선 CNN 입력(R8에서 제거)
 }
 _LOSS_KEYS = {
     "lambda_scen": 0,                      # 분류 CE 가중치
     "lambda_l0_auto": _ANY,                # 분류용 게이트 개수(m)에 의존하던 자동 λ — 무시
-}
-_TOP_KEYS = {
-    "classifier": _ANY,                    # 분류 게이트 m 설정 블록
 }
 _FALSY = object()  # None·""·False처럼 "안 씀"이면 통과
 # p1v2_summary.json 최상위 키
@@ -79,14 +75,3 @@ def check_summary(summary: dict | None) -> None:
     """p1v2_summary.json 검사 — 현재 코드에 없는 산출물(커널 등)을 쓴 run이면 LegacyRunError."""
     _raise(_bad(summary, _SUMMARY_KEYS, ""), "run 기록(p1v2_summary.json)")
 
-
-def strip_legacy(cfg: dict) -> dict:
-    """검사 후 옛 키를 뺀 사본."""
-    check_config(cfg)
-    out = copy.deepcopy(cfg)
-    for k in _TOP_KEYS:
-        out.pop(k, None)
-    for sec, rules in (("model", _MODEL_KEYS), ("loss", _LOSS_KEYS)):
-        for k in rules:
-            (out.get(sec) or {}).pop(k, None)
-    return out

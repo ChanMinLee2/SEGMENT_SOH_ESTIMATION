@@ -21,7 +21,7 @@ import torch.nn as nn
 from torch.utils.data import DataLoader
 
 from utils.metrics import compute_metrics
-from datasets.segment_dataset import SegmentDataset, SegmentNormalizer
+from datasets.segment_dataset import SegmentDataset
 
 
 try:
@@ -43,9 +43,7 @@ def _infer_dataset_from_cell_id(cell_id: str) -> str:
       HUST  : "1-1", "3-8" ...      (숫자-숫자)
       TJU   : "CY25-05_1-#1" ...    ("CY"로 시작)
       CALCE : "CS2_33", "CX2_16" ...("CS2_" 또는 "CX2_"로 시작)
-    SegmentDataset이 dataset_id(float, datasets 리스트 내 순서 기반)를 이미 갖고
-    있지만, predict_dataset()의 반환 dict에 아직 안 실려 있어 재배선하는 대신
-    이미 있는 cell_ids 문자열에서 바로 판별한다 — 셀 이름 자체가 데이터셋마다
+    cell_ids 문자열에서 바로 판별한다 — 셀 이름 자체가 데이터셋마다
     고유한 접두 패턴이라 안전하다.
     """
     if cell_id.startswith("CY"):
@@ -62,23 +60,15 @@ class SCREvaluator:
     def __init__(
         self,
         model: nn.Module,
-        normalizer: SegmentNormalizer,
         device: torch.device,
         figures_dir: Path,
         rep_cells: Sequence[str] = (),
     ):
         self.model = model.to(device)
-        self.normalizer = normalizer
         self.device = device
         self.figures_dir = figures_dir
         self.rep_cells = list(rep_cells)
         self.figures_dir.mkdir(parents=True, exist_ok=True)
-        # Spec-derived dimensions (avoid hardcoding N_SEGS/N_LEVELS)
-        self._n_scenarios = model.n_scenarios
-        self._n_classes   = model.n_classes
-        self._seg_names   = model.spec.scenario_names
-        self._class_names = model.spec.class_names
-        self._spec        = model.spec
 
     # ------------------------------------------------------------------
     # Inference
@@ -90,9 +80,7 @@ class SCREvaluator:
         self.model.eval()
 
         preds_norm, trues_norm = [], []
-        level_trues = []
         scen_idxs, directions = [], []
-        scen_zs = []
 
         for batch in loader:
             batch_d = {k: v.to(self.device) for k, v in batch.items()}
@@ -100,34 +88,25 @@ class SCREvaluator:
 
             preds_norm.append(out["cap_pred"].cpu().numpy())
             trues_norm.append(batch["target"].numpy())
-            level_trues.append(batch["level"].numpy())
             scen_idxs.append(batch_d["scen_idx"].cpu().numpy())
             directions.append(batch["direction"].numpy())
-            scen_zs.append(out["scen_z"].cpu().numpy())     # (B, N_HI)
 
         preds_norm   = np.concatenate(preds_norm)
         trues_norm   = np.concatenate(trues_norm)
-        level_trues  = np.concatenate(level_trues)
         scen_idxs     = np.concatenate(scen_idxs)
         directions   = np.concatenate(directions)
-        scen_zs      = np.concatenate(scen_zs)
 
         # target은 SOH ratio (∈ (0,1]) — inverse_target 불필요, norm/raw가 같은 배열
         return {
             "cap_pred_raw":  preds_norm,   # SOH ratio
             "cap_true_raw":  trues_norm,   # SOH ratio
-            "cap_pred_norm": preds_norm,
-            "cap_true_norm": trues_norm,
             "cap_init_raw":  ds.cap_init_raw,  # Ah per sample (SOH→Ah 변환용)
-            "level_true":    level_trues,
             "scen_idx":       scen_idxs,
             "direction":     directions,
-            "scen_z":        scen_zs,
             "cell_ids":      ds.cell_ids,
             "cycles":        ds.cycles,
             "seg_names":     ds.seg_names,
             "q_frac_lo":     ds.q_frac_lo,
-            "cap_raw":       ds.capacity_raw,
         }
 
     def evaluate_oracle(self, ds: SegmentDataset, batch_size: int = 512) -> dict:
@@ -154,19 +133,12 @@ class SCREvaluator:
     def _compute_breakdown(self, p: dict) -> dict:
         t, pred = p["cap_true_raw"], p["cap_pred_raw"]
         d = p["direction"]
-        lv = p["level_true"]
 
         out: dict = {}
         for tag, sel in [("charge", d > 0), ("discharge", d < 0)]:
             if sel.sum() > 1:
                 m = compute_metrics(t[sel], pred[sel])
                 out[tag] = {k: float(v) for k, v in m.items()}
-
-        for i, name in enumerate(self._class_names):
-            sel = lv == i
-            if sel.sum() > 1:
-                m = compute_metrics(t[sel], pred[sel])
-                out[f"level_{name.lower()}"] = {k: float(v) for k, v in m.items()}
 
         # 데이터셋별 breakdown (2026-09-08) — 4개 데이터셋(MIT/HUST/TJU/CALCE)을
         # 함께 학습한 run에서 화학종별 성능이 얼마나 다른지 보려면 필요. cell_ids가

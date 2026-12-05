@@ -74,12 +74,5 @@ class HardConcreteGate(nn.Module):
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
-    @torch.no_grad()
-    def active_indices(self) -> list[int]:
-        """Return indices of active gates at inference time."""
-        s = torch.sigmoid(self.log_alpha)
-        z = (s * (self.ZETA - self.GAMMA) + self.GAMMA).clamp(0.0, 1.0)
-        return (z > 0).nonzero(as_tuple=False).squeeze(1).tolist()
-
     def extra_repr(self) -> str:
         return f"n_features={self.n_features}"

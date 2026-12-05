@@ -25,7 +25,6 @@ from torch.utils.data import Dataset
 
 from utils.hi_schema import (
     get_hi_cols_for_seg, get_hi_cost_vector, get_native_hi_cols, N_HI,
-    RAW_N, RAW_CH,
 )
 from common.scenario import noscen_spec
 from common.scenario.base import ScenarioSpec
@@ -175,12 +174,9 @@ def load_dataset_native_seg(
             _id_to_name = {i: n for i, n in enumerate(_seg_names)}
             _id_to_dir  = {i: (1 if _spec.scenario_to_dir_class(i)[0] == 0 else -1)
                            for i in range(_spec.n_scenarios)}
-            _id_to_lvl  = {i: _spec.scenario_to_dir_class(i)[1]
-                           for i in range(_spec.n_scenarios)}
             df["scen_idx"]   = df["segment_id"].astype(np.int64)
             df["seg_name"]  = df["scen_idx"].map(_id_to_name)
             df["direction"] = df["scen_idx"].map(_id_to_dir).astype(np.float32)
-            df["level"]     = df["scen_idx"].map(_id_to_lvl).astype(np.int64)
 
             # native HI 컬럼명을 hi_00..hi_{N_HI-1}로 매핑(stat_q_abs 등은 이미 제외된 상태)
             available = [c for c in _NATIVE_HI_COLS if c in df.columns]
@@ -190,11 +186,9 @@ def load_dataset_native_seg(
                 df[f"hi_{i:02d}"] = np.nan
 
             _hi_cols = [f"hi_{i:02d}" for i in range(N_HI)]
-            keep = (["cell_id", "cycle", "seg_name", "scen_idx", "scen",
-                     "direction", "level", "capacity_Ah"]
+            keep = (["cell_id", "cycle", "seg_name", "scen_idx",
+                     "direction", "capacity_Ah"]
                     + _hi_cols)
-            # 원시 곡선 컬럼(raw_v/raw_i/raw_t)이 있으면 함께 보존 (CNN 입력용)
-            raw_cols = [c for c in ("raw_v", "raw_i", "raw_t") if c in df.columns]
             # q_frac_lo: 세그먼트 시작 위치 메타 -- 같은 scen_idx(방향) 안에 세그먼트가 여러 개라
             # 이 값으로 시간순 정렬해 세그먼트별 궤적 플랏(capacity_curve_*.png)에서 위치별로
             # 개별 라인을 그린다(2026-09-18, scr_evaluator.py._plot_capacity_curves).
@@ -202,7 +196,7 @@ def load_dataset_native_seg(
             # 쓰인 참조용량 절대값(Ah, q_frac_ref 축이면 노이즈/재보정 반영). 없는(구) pkl은
             # 아래 SegmentDataset에서 0.0 폴백.
             meta_cols = [c for c in ("q_frac_lo", "q_ref") if c in df.columns]
-            df = df[keep + raw_cols + meta_cols].dropna(subset=["capacity_Ah"])
+            df = df[keep + meta_cols].dropna(subset=["capacity_Ah"])
             # HI 66개가 전부 NaN인 세그먼트 제외 — hi_correlation.py가 계산 자체를
             # 못한 경우(예: 충전 데이터 부족으로 q_tc < cap*0.6, _chg_incomplete)로,
             # SegmentNormalizer.fit()이 이미 nanmean/nanstd로 이런 행을 정규화 통계
@@ -300,51 +294,6 @@ class SegmentNormalizer:
 # PyTorch Dataset 클래스
 # ---------------------------------------------------------------------------
 
-def _stack_raw_col(series, n: int) -> np.ndarray:
-    """object 컬럼(list/ndarray per row) → (n, RAW_N) float32.
-    누락(NaN/스칼라)·길이불일치는 zero-pad/truncate 로 방어."""
-    out = np.zeros((n, RAW_N), np.float32)
-    for idx, val in enumerate(series.values):
-        if isinstance(val, (list, np.ndarray)):
-            arr = np.asarray(val, dtype=np.float32).ravel()
-            m = min(len(arr), RAW_N)
-            out[idx, :m] = arr[:m]
-        # else: NaN/스칼라 → zero (원시 곡선 없는 세그먼트)
-    return out
-
-
-def _build_raw_tensor(df: pd.DataFrame) -> torch.Tensor:
-    """DataFrame → x_raw 텐서 (N, RAW_CH, RAW_N).
-    raw_v/raw_i/raw_t 컬럼이 없으면(구 pkl / wide 포맷) zero 텐서로 fallback.
-    raw_t 컬럼만 없는 구 pkl(RAW_CH=2 시절 캐시)은 raw_t 채널만 0으로 채운다
-    (docs/260803_RESULTS.md §10.10 — 하위호환)."""
-    n = len(df)
-    if "raw_v" in df.columns and "raw_i" in df.columns:
-        rv = _stack_raw_col(df["raw_v"], n)   # (n, RAW_N)
-        ri = _stack_raw_col(df["raw_i"], n)   # (n, RAW_N)
-    else:
-        rv = np.zeros((n, RAW_N), np.float32)
-        ri = np.zeros((n, RAW_N), np.float32)
-    if "raw_t" in df.columns:
-        rt = _stack_raw_col(df["raw_t"], n)   # (n, RAW_N)
-    else:
-        rt = np.zeros((n, RAW_N), np.float32)
-    raw = np.stack([rv, ri, rt], axis=1)      # (n, RAW_CH=3, RAW_N)
-    return torch.from_numpy(raw)
-
-
-def _compute_dataset_id(df: pd.DataFrame, cfg: dict) -> torch.Tensor:
-    """dataset_id 텐서 — 데이터셋 순서 인덱스(datasets 리스트 기준)를 [0, 1] 범위로
-    정규화한다(SegmentDataset.__init__에서 분리, 동작 변화 없음)."""
-    datasets_list = cfg.get("datasets", sorted(df["dataset"].unique().tolist()))
-    n_ds = max(len(datasets_list) - 1, 1)
-    ds_to_id = {ds: float(i) / n_ds for i, ds in enumerate(datasets_list)}
-    return torch.tensor(
-        df["dataset"].map(ds_to_id).fillna(0.0).values.astype(np.float32),
-        dtype=torch.float32,
-    )
-
-
 def _compute_cap_init_raw(df: pd.DataFrame, cfg: dict) -> np.ndarray:
     """초기/정격 용량(raw Ah) 배열 — use_initial_capacity=True면 각 셀의 첫 사이클
     실측 용량, False(기본)면 cfg["nominal_capacities"] 고정값(SegmentDataset.__init__에서
@@ -384,10 +333,8 @@ class SegmentDataset(Dataset):
       x_hi       : (N_HI,)   정규화된 HI 피처 [float32]
       nan_mask   : (N_HI,)   1.0=유효, 0.0=원래 NaN이었음 [float32]
       direction  : 스칼라     +1.0(충전) 또는 -1.0(방전) [float32]
-      level      : 스칼라     0/1/2 int64(분류 손실의 정답 라벨)
       scen_idx   : 스칼라     0 ~ n_scenarios-1 int64
       target     : 스칼라     SOH 비율 = capacity_Ah / cap_init_Ah ∈ (0, 1] [float32]
-      dataset_id : 스칼라     데이터셋 인덱스(datasets 리스트 순서, 0-based) [float32]
       cap_init   : 스칼라     z-scored 초기/정격 용량 Ah(모델 conditioning용) [float32]
       q_ref      : 스칼라     z-scored 참조용량 Ah(ACTIVE_SOC_REF_TO_REGRESSION 입력용,
                               컬럼 없는 구 pkl은 0.0 폴백) [float32]
@@ -415,14 +362,11 @@ class SegmentDataset(Dataset):
 
         self.x_hi = torch.from_numpy(x)
         self.nan_mask = torch.from_numpy(mask)
-        self.x_raw = _build_raw_tensor(df)   # (N, RAW_CH, RAW_N) — CNN 입력 (구 pkl → zeros)
         self.direction = torch.tensor(df["direction"].values, dtype=torch.float32)
-        self.level = torch.tensor(df["level"].values, dtype=torch.long)
         self.scen_idx = torch.tensor(df["scen_idx"].values, dtype=torch.long)
 
-        # 메타 스칼라: dataset_id + cap_init (각각 헬퍼로 분리, 동작 변화 없음)
+        # 메타 스칼라: cap_init
         cfg = data_cfg or {}
-        self.dataset_id = _compute_dataset_id(df, cfg)
         cap_init_raw = _compute_cap_init_raw(df, cfg)
 
         # target: SOH ratio (dataset-agnostic, 정규화 불필요)
@@ -464,10 +408,8 @@ class SegmentDataset(Dataset):
         """인덱스 하나에 대응하는 샘플을 모델 입력 키로 묶어서 돌려준다."""
         return {
             "x_hi":      self.x_hi[idx],
-            "x_raw":     self.x_raw[idx],
             "nan_mask":  self.nan_mask[idx],
             "direction": self.direction[idx],
-            "level":     self.level[idx],
             "scen_idx":   self.scen_idx[idx],
             "target":    self.target[idx],
             "cap_init":  self.cap_init[idx],
@@ -483,14 +425,11 @@ class FastTensorLoader:
     오버헤드가 GPU를 굶긴다. 이 로더는 인덱스 슬라이싱 한 번으로 배치를 만들어
     그 오버헤드를 제거한다 (대규모 세그먼트 학습에서 에폭 시간 대폭 단축).
 
-    SCRModel 회귀 forward(Phase 1/2)는 ``x_raw``를 사용하지 않으므로 기본 제외한다.
-    CNN 분류기 학습 등 ``x_raw``가 필요하면 ``include_raw=True``.
-
     트레이너의 ``_to_device``가 배치를 GPU로 옮기므로 텐서는 CPU에 유지한다
     (배치당 1회 연속 전송 → per-sample stack보다 훨씬 빠르고 GPU 메모리 상주 없음).
     """
 
-    _MODEL_KEYS = ["x_hi", "nan_mask", "direction", "level",
+    _MODEL_KEYS = ["x_hi", "nan_mask", "direction",
                    "scen_idx", "target", "cap_init", "q_ref"]
 
     def __init__(
@@ -498,26 +437,14 @@ class FastTensorLoader:
         ds: "SegmentDataset",
         batch_size: int,
         shuffle: bool = False,
-        include_raw: bool = False,
-        drop_last: bool = False,
     ) -> None:
         """ds의 텐서들 중 모델에 필요한 키만 골라 참조로 들고 있는다 — 배치
         생성 시점엔 인덱싱만 하면 되므로 사본을 만들지 않는다."""
-        keys = list(self._MODEL_KEYS)
-        if include_raw:
-            keys.insert(1, "x_raw")
-        self.keys = keys
-        self.tensors = {k: getattr(ds, k) for k in keys}
+        self.keys = list(self._MODEL_KEYS)
+        self.tensors = {k: getattr(ds, k) for k in self.keys}
         self.n = len(ds)
         self.bs = int(batch_size)
         self.shuffle = shuffle
-        self.drop_last = drop_last
-
-    def __len__(self) -> int:
-        """배치 개수(drop_last=True면 마지막 자투리 배치를 버린 개수)."""
-        if self.drop_last:
-            return self.n // self.bs
-        return (self.n + self.bs - 1) // self.bs
 
     def __iter__(self):
         """(shuffle이면 매번 새로 섞은) 인덱스를 batch_size씩 잘라 배치 dict를
@@ -525,8 +452,6 @@ class FastTensorLoader:
         idx = torch.randperm(self.n) if self.shuffle else torch.arange(self.n)
         for i in range(0, self.n, self.bs):
             sel = idx[i:i + self.bs]
-            if self.drop_last and sel.numel() < self.bs:
-                break
             yield {k: self.tensors[k][sel] for k in self.keys}
 
 
@@ -596,7 +521,7 @@ def _split_cross_dataset(
     if len(df_test) == 0:
         raise RuntimeError(f"[dataset] test 소스 '{test_src}'에 데이터가 없습니다")
 
-    # train/val 비율을 train_src 내에서 재정규화 (test_ratio 부분 제외)
+    # train/val 비율을 train_src 내에서 재정규화 (test 몫 제외)
     tv_total  = train_ratio + val_ratio
     adj_train = train_ratio / tv_total
     adj_val   = val_ratio   / tv_total

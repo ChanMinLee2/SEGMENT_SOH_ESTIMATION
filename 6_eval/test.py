@@ -169,10 +169,7 @@ def _build_dataset(cfg: dict) -> SimpleNamespace:
 def _build_and_load_model(cfg: dict, data: SimpleNamespace,
                            device: torch.device, ckpt: dict) -> SCRModel:
     """SCRModel을 cfg/spec/마스크 조합으로 선언하고 체크포인트 가중치를 로드한다."""
-    # regression_model은 항상 cfg["model"]의 저장값(v4는 항상 "mlp") 그대로 쓴다 — 다른
-    # 아키텍처(transformer 등)는 sanity-check용으로만 쓰이던 옵션이라 여기서 오버라이드할
-    # 이유가 없다. with_raw_cnn/with_raw_flat도 v4에서 항상 비활성(SCRModel이 model_cfg에서
-    # 두 키를 아예 읽지 않으므로 강제 오버라이드는 2026-09-27부로 no-op이라 삭제).
+    # regression_model은 항상 cfg["model"]의 저장값(기본 transformer) 그대로 쓴다.
     p1_model_cfg = dict(cfg["model"])
 
     model = SCRModel(
@@ -195,7 +192,7 @@ def _run_evaluation(model: SCRModel, device: torch.device, data: SimpleNamespace
 
     figures_dir = run_dir / "figures"
     evaluator = SCREvaluator(
-        model=model, normalizer=data.norm, device=device,
+        model=model, device=device,
         figures_dir=figures_dir, rep_cells=rep_cells,
     )
 

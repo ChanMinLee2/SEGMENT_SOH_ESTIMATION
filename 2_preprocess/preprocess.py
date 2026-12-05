@@ -456,7 +456,7 @@ def _preprocess_worker(args) -> tuple:
      dis_gap_s, dis_gap_factor,
      chg_gap_s, chg_gap_factor,
      chg_seg_gap_s, chg_seg_gap_factor,
-     shape_sigma, shape_window, shape_grid, skip_shape) = args
+     shape_sigma, shape_window, shape_grid) = args
     src = Path(src_path_str)
     dst = Path(dst_path_str)
     try:
@@ -483,16 +483,9 @@ def _preprocess_worker(args) -> tuple:
         df, n_vend,    vend_cycles                                         = _remove_bad_vend_cycles(df, vend_min)
         _cell_id = meta.get("cell_id", src.stem)
         _dataset = meta.get("dataset", "")
-        if skip_shape:
-            # [필터7] 완전 비활성화 — 기존 동작(자동 z-score + KNOWN_SHAPE_ANOMALIES
-            # 하드코딩 목록)과 분리된 별도 경로. shape_sigma를 아무리 키워도
-            # KNOWN_SHAPE_ANOMALIES는 무조건 제거되므로, "완전히 끔"을 보장하려면
-            # 이 분기로 _remove_shape_outlier_cycles 호출 자체를 건너뛰어야 한다.
-            n_shape, shape_cycles = 0, set()
-        else:
-            df, n_shape, shape_cycles                                      = _remove_shape_outlier_cycles(
-                df, shape_sigma, shape_window, shape_grid,
-                cell_id=_cell_id, dataset=_dataset)
+        df, n_shape, shape_cycles                                          = _remove_shape_outlier_cycles(
+            df, shape_sigma, shape_window, shape_grid,
+            cell_id=_cell_id, dataset=_dataset)
 
         n_cycles_removed = n_empty + n_dt_dis + n_rolling + n_vend + n_shape
         n_after          = df["cycle"].nunique()
@@ -547,7 +540,7 @@ def process_dir(src_dir: Path, dst_dir: Path,
                 chg_gap_s: float, chg_gap_factor: float,
                 chg_seg_gap_s: float, chg_seg_gap_factor: float,
                 shape_sigma: float, shape_window: int, shape_grid: int,
-                n_workers: int = 1, skip_shape: bool = False) -> list:
+                n_workers: int = 1) -> list:
     """src_dir PKL → 이상 사이클 제거 → dst_dir 저장 → records 반환."""
     pkls = sorted(p for p in src_dir.glob("*.pkl")
                   if p.stem not in ("README",))
@@ -562,7 +555,7 @@ def process_dir(src_dir: Path, dst_dir: Path,
          dis_gap_s, dis_gap_factor,
          chg_gap_s, chg_gap_factor,
          chg_seg_gap_s, chg_seg_gap_factor,
-         shape_sigma, shape_window, shape_grid, skip_shape)
+         shape_sigma, shape_window, shape_grid)
         for p in pkls
     ]
     records = []
@@ -603,10 +596,6 @@ def main():
                         help="처리할 데이터셋 (parameters.py 기본 "
                              f"{P.ACTIVE_DATASET!r}). TJU/CALCE는 2026-09-05 추가 — "
                              "필터 로직 자체는 스키마 기반이라 데이터셋 무관하게 그대로 재사용된다.")
-    parser.add_argument("--skip-shape",   action="store_true", default=P.FIXED_SKIP_SHAPE,
-                        help="[필터7] 완전 비활성화 — shape_sigma/KNOWN_SHAPE_ANOMALIES "
-                             "무관하게 호출 자체를 건너뜀(기존 --shape-sigma 완화와 분리된 "
-                             f"별도 옵션). parameters.py 기본 {P.FIXED_SKIP_SHAPE}")
     # 공통
     parser.add_argument("--workers",  type=int,
                         default=min(P.ACTIVE_WORKERS, os.cpu_count() or 1),
@@ -615,7 +604,6 @@ def main():
     args = parser.parse_args()
 
     # 튜닝 완료 후 고정된 필터 임계값 (CLI 오버라이드 이력 없어 상수로 승격, docs/params.md 참고).
-    # 필터7 비활성화만 --skip-shape로 계속 실험 축으로 다룬다.
     w, s, m, vm      = 11, 2.0, 0.01, 1.8            # 필터5(window,sigma,min_std) / 필터6(vend_min)
     dgs, dgf         = 600.0, 50.0                    # 필터4: 방전 단절 절대·배율 기준
     cgs, cgf         = 600.0, 50.0                    # 필터4: 충전 완전중단 절대·배율 기준
@@ -631,16 +619,9 @@ def main():
     print(f"            충전 CC전환갭: {csgs}s×{csgf}  (chg_gap_seg 플래그)")
     print(f"  [필터5] Rolling Median: window={w}, sigma={s}, min_std={m}")
     print(f"  [필터6] 종지전압 하한 : vend_min={vm}V")
-    if args.skip_shape:
-        print(f"  [필터7] 형상 편차     : 비활성화(--skip-shape) — shape_sigma/known 무시")
-    else:
-        print(f"  [필터7] 형상 편차     : shape_sigma={ss}, window={sw}, grid={sg}")
+    print(f"  [필터7] 형상 편차     : shape_sigma={ss}, window={sw}, grid={sg}")
 
-    # --skip-shape: 필터7 있는 기존 clean/과 절대 같은 경로에 안 겹치도록 별도
-    # 루트(clean_noshape/)에 저장 — 실수로 서로를 덮어쓰는 걸 방지.
-    postprocess_root = (POSTPROCESS_ROOT.parent / "clean_noshape") if args.skip_shape else POSTPROCESS_ROOT
-    if args.skip_shape:
-        print(f"  출력 경로            : {postprocess_root}  (--skip-shape로 기존 clean/과 분리)")
+    postprocess_root = POSTPROCESS_ROOT
 
     all_records = []
     SAMPLE_IDS  = {"MIT": "b1c0", "HUST": "1-1", "TJU": "CY25-05_1-#1", "CALCE": "CS2_8"}
@@ -658,7 +639,7 @@ def main():
             all_records.extend(
                 process_dir(mit_src, mit_dst, w, s, m, vm,
                             dgs, dgf, cgs, cgf, csgs, csgf,
-                            ss, sw, sg, args.workers, args.skip_shape))
+                            ss, sw, sg, args.workers))
 
     if args.dataset in ("hust", "all"):
         hust_src = _resolve_unified_src("HUST")
@@ -672,7 +653,7 @@ def main():
             all_records.extend(
                 process_dir(hust_src, hust_dst, w, s, m, vm,
                             dgs, dgf, cgs, cgf, csgs, csgf,
-                            ss, sw, sg, args.workers, args.skip_shape))
+                            ss, sw, sg, args.workers))
 
     if args.dataset in ("tju", "all"):
         tju_src = _resolve_unified_src("TJU")
@@ -686,7 +667,7 @@ def main():
             all_records.extend(
                 process_dir(tju_src, tju_dst, w, s, m, vm,
                             dgs, dgf, cgs, cgf, csgs, csgf,
-                            ss, sw, sg, args.workers, args.skip_shape))
+                            ss, sw, sg, args.workers))
 
     if args.dataset in ("calce", "all"):
         calce_src = _resolve_unified_src("CALCE")
@@ -700,7 +681,7 @@ def main():
             all_records.extend(
                 process_dir(calce_src, calce_dst, w, s, m, vm,
                             dgs, dgf, cgs, cgf, csgs, csgf,
-                            ss, sw, sg, args.workers, args.skip_shape))
+                            ss, sw, sg, args.workers))
 
     if not all_records:
         print("\n처리할 파일이 없습니다.")
@@ -751,19 +732,17 @@ def main():
                   f"{row.n_cycles_before} → {row.n_cycles_after}  "
                   f"(-{row.n_removed}  [{',  '.join(parts)}])")
 
-    _report_suffix = "_noshape" if args.skip_shape else ""
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     _OUTPUTS_ROOT.mkdir(parents=True, exist_ok=True)
-    report_path = _OUTPUTS_ROOT / f"cleaning_report{_report_suffix}.csv"
+    report_path = _OUTPUTS_ROOT / "cleaning_report.csv"
     df_report.to_csv(report_path, index=False)
     print(f"\n  리포트: {report_path}")
 
-    summary_path = _OUTPUTS_ROOT / f"cleaning_summary{_report_suffix}.txt"
+    summary_path = _OUTPUTS_ROOT / "cleaning_summary.txt"
     _write_cleaning_summary(
         df_report,
         params=dict(window=w, sigma=s, min_std=m, vend_min=vm,
-                    shape_sigma=ss, shape_window=sw, shape_grid=sg,
-                    skip_shape=args.skip_shape),
+                    shape_sigma=ss, shape_window=sw, shape_grid=sg),
         out_path=summary_path,
     )
 
@@ -809,8 +788,7 @@ def _write_cleaning_summary(df_report: pd.DataFrame,
         "파라미터:",
         f"  [필터5] window={params['window']}, sigma={params['sigma']}, min_std={params['min_std']}",
         f"  [필터6] vend_min={params['vend_min']}V",
-        (f"  [필터7] 비활성화(--skip-shape)" if params.get("skip_shape")
-         else f"  [필터7] shape_sigma={params['shape_sigma']}, shape_window={params['shape_window']}, shape_grid={params['shape_grid']}"),
+        f"  [필터7] shape_sigma={params['shape_sigma']}, shape_window={params['shape_window']}, shape_grid={params['shape_grid']}",
         "=" * 78,
         "",
         "[전체 요약]",

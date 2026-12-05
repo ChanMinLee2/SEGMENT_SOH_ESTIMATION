@@ -61,7 +61,6 @@ ACTIVE_SOC_REF_TO_REGRESSION = False    # True면 cap_head(회귀) 입력에 q_r
 # ── N_HI 토글(raw HI leakage 제외 범위) ──────────────────────────────────
 ACTIVE_N_HI = 63                        # raw HI 개수 — 63(leak 전부 제외) |
                                          # 64(일부만 제외, 기본) | 66(전부 포함)
-N_HI_CHOICES = (63, 64, 66)
 N_HI_TO_ENV = {
     # N_HI: (SOH_EXCLUDE_STAT_LEAK, SOH_EXCLUDE_DQDV_LEAK)
     66: ("0", "0"),
@@ -142,9 +141,6 @@ FIXED_SCEN_K_COUNT = None               # 시나리오별 회귀 게이트 top-k
 FIXED_TEST_CHECKPOINT_OVERRIDE = None   # 평가에 쓸 체크포인트 경로 수동 오버라이드.
                                          # None=<run-dir>/checkpoints/best_by_saturation.pt
 
-# ── 데이터 변형(Step 2 전용) ──────────────────────────────────────────────
-FIXED_SKIP_SHAPE = False                # 형상 이상치 필터 비활성화 여부
-
 # ── Step 4 진단 플롯(4_hi_analysis/plot.py 단독 실행 전용) ────────────────
 # 파이프라인 스텝이 아니라 수동 진단 도구 — `python 4_hi_analysis/plot.py <번호>`로
 # 실행, 번호만 CLI로 받고 나머지는 아래 값을 그대로 사용.
@@ -169,10 +165,7 @@ P1_MODEL_CONFIG: dict = {
         "seg_data_dir": ACTIVE_SEG_DATA_DIR,
         "is_cross_dataset_evaluate": False,
         "train_ratio": 0.6,
-        "val_ratio": 0.2,
-        "test_ratio": 0.2,
-        "min_cycles_per_cell": 10,       # 셀당 최소 사이클 수(미만이면 제외)
-        "io_workers": 16,                # 데이터 로딩 병렬 워커 수
+        "val_ratio": 0.2,                # test = 나머지(1 - train - val)
         "use_initial_capacity": True,    # 초기 용량 기준 SOH 정규화 여부
         "nominal_capacities": {"MIT": 1.1, "HUST": 1.2},  # 데이터셋별 공칭 용량(Ah)
         "datasets": FIXED_CANONICAL_DATASETS.copy(),
@@ -205,10 +198,6 @@ P1_MODEL_CONFIG: dict = {
         "grad_clip": 1.0,
         "lr": 2.0e-4,
         "weight_decay": 1.0e-3,
-    },
-    "evaluation": {
-        "metrics": ["rmse", "mae", "r2", "mape"],
-        "rep_cells_per_dataset": 5,      # 플롯에 쓸 데이터셋별 대표 셀 수
     },
     "scenario": {
         "axis": FIXED_SEG_AXIS,

@@ -54,8 +54,8 @@ rcs/cluster/q_abs/vqslope/full_cycle/test_rs는 common/scenario/에서 삭제 �
 여부/데이터셋 그룹/세그멘테이션 축/축 파라미터(n1/n2/ref_lag/noise_amp/...), 전부
 parameters.py(ACTIVE_WORKERS/ACTIVE_FORCE_EXTRACT/FIXED_DATASET_GROUP/
 FIXED_SEG_AXIS/ACTIVE_AXIS_CONFIG)에서만 읽는다(run_pipeline.py도 동일한 값을
-읽어 쓴다 — 단일 소스). exclude_cv(CC-only 구간 제외)/skip_shape(clean_noshape
-입력으로 전환) 옵션은 앞으로 쓰지 않기로 해서 같은 날 제거했다(git 히스토리에서
+읽어 쓴다 — 단일 소스). exclude_cv(CC-only 구간 제외)와 형상 필터를 끈 전처리본을
+입력으로 쓰는 옵션은 앞으로 쓰지 않기로 해서 같은 날 제거했다(git 히스토리에서
 복원 가능). 실행은 그냥:
     python 4_hi_analysis/hi_correlation.py
 
@@ -87,14 +87,11 @@ import plot as PLOT
 # hi_correlation import X`가 계속 동작해야 함 — profile_hi_timing.py/
 # seg_corr_analysis.py가 이 이름들을 참조) ────────────────────────────────────
 from constants import (  # noqa: F401
-    STEP_DIR, MIT_DIR, HUST_DIR, TJU_DIR, CALCE_DIR, CACHE_PATH, HI_ROOT,
-    DATASET_GROUPS, STAT_KEYS, DIFF_KEYS, LFP_KEYS, MORPH_KEYS,
-    ALL_SEGS, CHG_SEGS, DIS_SEGS, ALL_HI_KEYS, HI_LABELS, HI_GROUPS, HI_GROUP_TAG,
+    MIT_DIR, HUST_DIR, STAT_KEYS, DIFF_KEYS, LFP_KEYS, MORPH_KEYS,
+    ALL_SEGS, CHG_SEGS, DIS_SEGS, HI_LABELS, HI_GROUPS,
 )
 from logics import (  # noqa: F401
-    _ds_dir, _build_hi_groups, _add_phase, _strip_seg_suffix,
-    extract_dataset_cells, compute_correlations,
-    _extract_one_cell,
+    _build_hi_groups, _add_phase,
 )
 from tools.hi_compute import (  # noqa: F401
     _seg_stat, _seg_diff, _seg_lfp, _seg_morph_curves, _peak_fwhm_asym,

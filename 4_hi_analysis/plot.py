@@ -31,14 +31,14 @@ DATASET_COLORS(데이터셋별 플롯 스타일)는 재빌드 대상이 아니�
 2026-10-01: tools/ 밑에 따로 있던 독립 실행용 진단 플롯 스크립트를 이 파일로
 흡수하기 시작했다(1단계 — plot_cell_cycles.py/plot_cycle_segments.py/
 plot_all_mit_cells.py, 총 3개 삭제). 각자 한국어 폰트 폴백·데이터셋 경로 딕셔너리를
-따로 들고 있던 걸 이 파일 하나로 합쳤다. 규칙(이후 2단계=seg_corr_analysis.py,
-3단계=seg_diagnose.py 흡수 때도 동일하게 적용할 것):
+따로 들고 있던 걸 이 파일 하나로 합쳤다(tools/seg_diagnose.py는 흡수하지 않고 2026-12-05
+R7에서 삭제 — 존·시나리오 진단 도구였다). 규칙(seg_corr_analysis.py를 흡수할 때도 동일하게 적용할 것):
   - 모든 플롯 함수(최상위든 서브패널 헬퍼든)는 `_plot_step4_`로 시작 — 이름만
     보고 "Step4 진단 플롯이고 뭘 그리는지" 알 수 있게. 호출 depth는 최대
     2단계(예: 데이터셋 전체 셀 오버레이 → 셀 하나 오버레이).
   - 계산/로드 헬퍼(플롯 아님)는 `_compute_step4_*`/`_load_step4_*`.
   - 데이터셋 정체성 색상이 필요하면 **반드시 기존 DATASET_COLORS를 그대로
-    참조** — 새 로컬 색상 딕셔너리를 만들지 않는다(흡수 전 seg_diagnose.py가
+    참조** — 새 로컬 색상 딕셔너리를 만들지 않는다(옛 진단 스크립트가
     `{"MIT":"#3498db","HUST":"#e74c3c"}`를 따로 갖고 있어 DATASET_COLORS와
     색이 어긋났던 문제를 재발시키지 않기 위함).
   - `STEP4_DIAG_PLOTS` 레지스트리에 번호를 등록하면 `python 4_hi_analysis/plot.py
@@ -237,10 +237,8 @@ def _plot_step4_correlation(corr_df: pd.DataFrame, df: pd.DataFrame,
 
     # ── 마지막 행: 상위 HI 산점도 ── gs_main은 n_segs+1행(0..n_segs-1=세그먼트,
     # 마지막=산점도, 2026-09-28 Global 행 제거로 한 칸씩 당겨짐)이라 마지막 행
-    # 인덱스는 n_segs. 예전엔 이 값이 항상 7(=n_segs=6인 qfrac/q_frac_wide/
-    # q_frac_ref 표준 6-시나리오 축 기준)로 하드코딩돼 있어서 n_segs가 다른 축
-    # (random/random_grid의 assign="none"=2시나리오, protocol/vwindow/cluster/
-    # full_cycle 등)에서 GridSpec 범위를 벗어나 IndexError가 났다(2026-08-15).
+    # 인덱스는 n_segs(지금은 방향 2개). 예전엔 6-시나리오 축 기준 7로 하드코딩돼 있어
+    # n_segs가 다른 축에서 GridSpec 범위를 벗어나 IndexError가 났다(2026-08-15).
     abs_mean = corr_df.abs().mean(axis=1).fillna(0).sort_values(ascending=False)
     top_his  = abs_mean.index[:n_top].tolist()
 

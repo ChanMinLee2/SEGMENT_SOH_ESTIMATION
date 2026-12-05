@@ -106,16 +106,10 @@ def _mean_off_hi_count(model: SCRModel) -> float:
     """2026-10-08: 에폭별 loss_curves.png에 "몇 개의 raw HI가 꺼져 있는지" 추이를
     같이 보여주기 위한 헬퍼 — 시나리오(방향)별 gate_prob 벡터에서
     gate_prob<=0.5인 개수를 세고, 시나리오 평균을 반환한다. 체크포인트 없이도
-    현재 게이트 파라미터만으로 즉시 계산 가능(데이터 forward 불필요).
-
-    2026-10-10: ACTIVE_WARMSTART_BRANCH_EPOCH로 model.scen_gates 뱅크가 축소돼 있는
-    동안(branch_scen_gates() 호출 전, model._gate_group_map is not None)은 시나리오
-    s가 아니라 그 그룹(model._gate_group_map[s])의 게이트를 읽어야 한다 — 안 그러면
-    scen_gates[s]가 뱅크 폭(1 또는 2)을 넘어서 IndexError가 난다."""
+    현재 게이트 파라미터만으로 즉시 계산 가능(데이터 forward 불필요)."""
     off_counts = []
     for s in range(model.n_scenarios):
-        gate_idx = int(model._gate_group_map[s]) if model._gate_group_map is not None else s
-        full_prob = model.scen_gates[gate_idx].gate_prob().detach().cpu()
+        full_prob = model.scen_gates[s].gate_prob().detach().cpu()
         off_counts.append(int((full_prob <= 0.5).sum().item()))
     return float(sum(off_counts) / len(off_counts))
 
@@ -161,12 +155,10 @@ def t1_set_params_and_config() -> SimpleNamespace:
     seg_axis = P.FIXED_SEG_AXIS
     axis_cfg = dict(P.ACTIVE_AXIS_CONFIG)
     train_cycle_frac = P.FIXED_TRAIN_CYCLE_FRAC if P.FIXED_TRAIN_CYCLE_FRAC is not None else 1.0
-    data_dir = P.ACTIVE_DATA_DIR if P.ACTIVE_DATA_DIR is not None else P.FIXED_CANONICAL_DATA_DIR
-    seg_data_dir = P.ACTIVE_SEG_DATA_DIR if P.ACTIVE_SEG_DATA_DIR is not None else P.FIXED_CANONICAL_SEG_DATA_DIR
-    if P.ACTIVE_DATA_DIR is not None:
-        print(f"[train] data_dir 오버라이드: {P.ACTIVE_DATA_DIR}")
-    if P.ACTIVE_SEG_DATA_DIR is not None:
-        print(f"[train] seg_data_dir 오버라이드: {P.ACTIVE_SEG_DATA_DIR}")
+    data_dir = P.ACTIVE_DATA_DIR
+    seg_data_dir = P.ACTIVE_SEG_DATA_DIR
+    print(f"[train] data_dir: {data_dir}")
+    print(f"[train] seg_data_dir: {seg_data_dir}")
     beta_min = P.FIXED_BETA_MIN if P.FIXED_BETA_MIN is not None else 0.1
     device_str = P.FIXED_DEVICE or "auto"
     max_epochs_override = P.ACTIVE_MAX_EPOCHS
@@ -188,10 +180,6 @@ def t1_set_params_and_config() -> SimpleNamespace:
     ckpt_select_rule = getattr(P, "ACTIVE_CKPT_SELECT_RULE", "legacy")
     if ckpt_select_rule not in ("legacy", "tiebreak"):
         raise RuntimeError(f"ACTIVE_CKPT_SELECT_RULE은 'legacy' | 'tiebreak' (받은 값: {ckpt_select_rule!r})")
-    warmstart_branch_epoch = getattr(P, "ACTIVE_WARMSTART_BRANCH_EPOCH", None)
-    if warmstart_branch_epoch is not None and warmstart_branch_epoch <= 0:
-        raise RuntimeError("ACTIVE_WARMSTART_BRANCH_EPOCH은 1 이상이어야 합니다 "
-                            f"(받은 값: {warmstart_branch_epoch}).")
 
     device = _resolve_device(device_str)
     torch.manual_seed(seed)
@@ -211,15 +199,6 @@ def t1_set_params_and_config() -> SimpleNamespace:
 
     spec = get_segmenter(seg_axis, {seg_axis: axis_cfg}).get_spec()
 
-    # 2026-11-03: 분기 전 공유 게이트 수(방향별 2개, t5의 n_gate_groups)가 시나리오 수 이상이면
-    # (noscen = chg/dis 2개) 분기는 같은 게이트를 그대로 복제하는 no-op인데, 분기 시점의 옵티마이저
-    # 모멘텀 리셋만 남아 nowarm과 결과가 달라졌다(1022_0416 vs 1024_0347: epoch 99까지 로그 동일,
-    # epoch 100부터 갈라짐). 이 경우 warmstart를 끄고 nowarm과 완전히 같은 경로로 학습한다.
-    if warmstart_branch_epoch is not None and spec.n_scenarios <= 2:
-        print(f"[p1v2] warmstart-branch-epoch={warmstart_branch_epoch} 무시: 시나리오 {spec.n_scenarios}개는 "
-              f"방향별 공유 게이트 2개와 같아 분기가 no-op이므로 nowarm과 동일하게 학습")
-        warmstart_branch_epoch = None
-
     return SimpleNamespace(
         seed=seed, split_seed=split_seed, tag=tag, device=device, cfg=cfg, spec=spec,
         scen_k=scen_k, beta_min=beta_min,
@@ -229,7 +208,7 @@ def t1_set_params_and_config() -> SimpleNamespace:
         hi_cost_weighted_l0=hi_cost_weighted_l0,
         val_rmse_epsilon=val_rmse_epsilon,
         soh_bin_edges=soh_bin_edges, soh_bin_power=soh_bin_power, reg_loss=reg_loss,
-        ckpt_select_rule=ckpt_select_rule, warmstart_branch_epoch=warmstart_branch_epoch,
+        ckpt_select_rule=ckpt_select_rule,
     )
 
 
@@ -273,15 +252,7 @@ def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace) -
     model = SCRModel(
         d_head=cfg["model"]["d_head"], dropout=cfg["model"]["dropout"],
         spec=params.spec, model_cfg=p1_model_cfg,
-        n_gate_groups=(2 if params.warmstart_branch_epoch is not None else None),
     ).to(params.device)
-    if params.warmstart_branch_epoch is not None:
-        print(f"[p1v2] warmstart-branch-epoch 적용: epoch<{params.warmstart_branch_epoch}까지 "
-              f"scen_gates 뱅크 폭 2(방향별 공유 — 충전/방전 각 3개 시나리오가 게이트 1개씩 공유, "
-              f"L0/BETA는 절대 epoch 기준 스케줄 그대로 적용) -> epoch "
-              f"{params.warmstart_branch_epoch}에 {model.n_scenarios}개로 분기(각자 자기 방향의 "
-              f"압력받은 공유 게이트 값으로 초기화, L0/BETA 스케줄은 리셋 없이 계속 이어짐)")
-
     soh_bin_weights = None
     if params.soh_bin_edges is not None:
         soh_bin_weights = _soh_bin_weights(data.train_ds.target, params.soh_bin_edges, params.soh_bin_power)
@@ -358,7 +329,7 @@ def t5_define_output_paths(params: SimpleNamespace, data: SimpleNamespace, hyper
     cfg["data"]["exclude_dqdv_leak"] = EXCLUDE_DQDV_LEAK
     save_config(cfg, output_dir / "config.yaml")
     # 2026-10-20: config.yaml은 "해석된" 설정(P1_MODEL_CONFIG 병합 결과)만 담고,
-    # ACTIVE_FROM_STEP/ACTIVE_FORCE_EXTRACT/ACTIVE_WARMSTART_BRANCH_EPOCH처럼 config.yaml에
+    # ACTIVE_FROM_STEP/ACTIVE_FORCE_EXTRACT처럼 config.yaml에
     # 안 들어가는 parameters.py 최상위 값들은 run 산출물만 보고는 복원이 안 됐다 — 이 run을
     # 만든 parameters.py 원문 전체를 그대로 텍스트 스냅샷으로 남겨서, 나중에 "이 결과가 정확히
     # 어떤 설정에서 나왔는지"를 항상 재구성할 수 있게 한다.
@@ -378,7 +349,6 @@ def t5_define_output_paths(params: SimpleNamespace, data: SimpleNamespace, hyper
         "n_hi": N_HI, "exclude_stat_leak": EXCLUDE_STAT_LEAK, "exclude_dqdv_leak": EXCLUDE_DQDV_LEAK,
         "l0_norm_constant": params.l0_norm_constant,
         "hi_cost_weighted_l0": params.hi_cost_weighted_l0,
-        "warmstart_branch_epoch": params.warmstart_branch_epoch,
         "soh_bin_edges": params.soh_bin_edges, "soh_bin_power": params.soh_bin_power,
         "reg_loss": params.reg_loss,
         "ckpt_select_rule": params.ckpt_select_rule,
@@ -412,7 +382,6 @@ def t6_run_training_loop(params: SimpleNamespace, hyperparams: SimpleNamespace, 
     epochs = hyperparams.epochs
     ckpt_path = paths.ckpt_path
     log_path = paths.log_path
-    warmstart_T = params.warmstart_branch_epoch  # None(기본)이면 아래 로직이 전부 기존과 동일
 
     best_sat = float("inf")  # 2026-09-18부터 1순위 아님 — val_rmse가 epsilon 이내 동률일 때만 tie-break
     best_val_rmse = float("inf")  # 2026-09-18부터 체크포인트 선택 1순위(--val-rmse-epsilon)
@@ -425,33 +394,6 @@ def t6_run_training_loop(params: SimpleNamespace, hyperparams: SimpleNamespace, 
             for pg in optimizer.param_groups:
                 pg["lr"] = lr
 
-        # 웜스타트 후 분기(2026-10-10 복원, ACTIVE_WARMSTART_BRANCH_EPOCH): epoch==T에
-        # 공유 게이트(방향별 공유면 2개, n_gate_groups=1이면 1개)를 n_scenarios개로
-        # 복제해 분기하고, 그 파라미터만 옵티마이저 모멘텀을 리셋한다(다른 모든 파라미터의
-        # 옵티마이저 상태는 그대로 이어짐).
-        if warmstart_T is not None and epoch == warmstart_T:
-            _n_groups_before = model.n_gate_groups  # branch_scen_gates()가 이걸 None으로 바꾸므로 미리 기록
-            old_gate_params, new_gate_params = model.branch_scen_gates()
-            old_ids = {id(p) for p in old_gate_params}
-            for group in optimizer.param_groups:
-                group["params"] = [p for p in group["params"] if id(p) not in old_ids]
-            for p in list(optimizer.state.keys()):
-                if id(p) in old_ids:
-                    del optimizer.state[p]
-            optimizer.param_groups[0]["params"].extend(new_gate_params)
-            tqdm_write(f"[p1v2] warmstart-branch: epoch {epoch}에 scen_gates {_n_groups_before} -> "
-                       f"{model.n_scenarios}개로 분기, 옵티마이저 모멘텀 리셋")
-
-        # 2026-10-11: L0 warmup/ramp·BETA anneal은 warmstart_T와 무관하게 항상 절대
-        # epoch 기준 단일 스케줄을 따른다(브랜치 시점에 리셋하지 않음) — 원래는 epoch<T
-        # 동안 L0=0 고정, epoch>=T부터 T를 새 0으로 삼아 warmup/ramp를 처음부터
-        # 재시작했으나, 분기(branch_scen_gates) 자체가 이미 옵티마이저 모멘텀 리셋이라는
-        # 불연속을 주는데 거기에 "압력 0에서 재시작"까지 겹치면 분기 직후 시나리오별
-        # 게이트가 사실상 콜드 스타트로 다시 스스로를 솎아내야 했다(실측: warmstart=150이
-        # warmstart 없는 즉시분기보다도 noscen 대비 더 나빴음). 이 변경으로 공유 게이트
-        # 구간(epoch<T)도 절대 epoch 기준 압력을 그대로 받고, branch_scen_gates()가 이미
-        # 압력받은 공유 게이트 값을 시나리오별 게이트로 복제하므로 분기 직후에도 압력
-        # 수준이 끊기지 않는다. warmstart_T=None이면 기존과 100% 동일(eff_epoch=epoch).
         eff_l0 = l0_scheduler.get(epoch)
         if epoch < l0_warmup_ep:
             beta_now = beta_default
@@ -515,12 +457,8 @@ def t6_run_training_loop(params: SimpleNamespace, hyperparams: SimpleNamespace, 
         # 걸 막으면서도, sat이 실제로 더 낮아진(게이트가 더 이산화된) epoch은 val_rmse가
         # 다소 나빠도 놓치지 않기 위함.
         is_selected = False
-        # 2026-10-11: L0 스케줄이 더 이상 branch 시점에 리셋되지 않으므로(위 변경 참고)
-        # "완전히 램프된 에폭"은 절대 l0_fully_ramped_ep 그대로. 다만 branch가 그보다
-        # 늦게 일어나는 경우(T > l0_fully_ramped_ep)까지 대비해, 분기 이전(아직 공유
-        # 게이트 상태) 체크포인트는 후보에서 제외하도록 T와 max를 취한다.
-        _l0_fully_ramped_ep_eff = max(warmstart_T or 0, l0_fully_ramped_ep)
-        if epoch >= _l0_fully_ramped_ep_eff:
+        # L0가 완전히 램프된 에폭부터 체크포인트 후보.
+        if epoch >= l0_fully_ramped_ep:
             rmse_diff = val_rmse_v - best_val_rmse
             if params.ckpt_select_rule == "tiebreak":
                 # 2026-11-05: legacy는 sat이 조금만 낮아도 val이 얼마나 나빠졌든 선택하고 best_val_rmse를
@@ -610,7 +548,6 @@ def t7_save_results(params: SimpleNamespace, data: SimpleNamespace, hyperparams:
         "n_hi": N_HI, "exclude_stat_leak": EXCLUDE_STAT_LEAK, "exclude_dqdv_leak": EXCLUDE_DQDV_LEAK,
         "l0_norm_constant": params.l0_norm_constant,
         "hi_cost_weighted_l0": params.hi_cost_weighted_l0,
-        "warmstart_branch_epoch": params.warmstart_branch_epoch,
         "soh_bin_edges": params.soh_bin_edges, "soh_bin_power": params.soh_bin_power,
         "reg_loss": params.reg_loss,
         "ckpt_select_rule": params.ckpt_select_rule,

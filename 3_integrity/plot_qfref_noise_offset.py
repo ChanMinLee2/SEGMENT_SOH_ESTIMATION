@@ -8,7 +8,7 @@ lag-1/offA-5mA)와 정확히 같은 설정 조합을 재현할 수 있도록 ref
 바꿀 수 있다. offset 오차는 "사이클 소요시간(T_cycle)에 비례하는 절대오차"라 원본
 전류/시간 배열이 필요하므로(common/scenario/q_frac_ref.py 모듈 docstring "센서 offset
 오차" 절 참고), 이 스크립트는 _4_data_hi/clean의 원본 v/i/t를 직접 읽어 dt를 계산한다
-(q_frac_wide 캐시의 cycle pkl에는 dt가 없음 — HI만 남아있음).
+(추출된 cycle pkl에는 dt가 없음 — HI만 남아있음).
 
 사용:
   python 3_integrity/plot_qfref_noise_offset.py
@@ -124,7 +124,7 @@ def main() -> None:
                         help="[--conditions 없을 때만] 모든 조건 공통 ref_lag (기본 1)")
     parser.add_argument("--noise-amp", type=float, default=0.03,
                         help="레퍼런스 노이즈 최대 진폭, 분수 (기본 0.03=±3%%, 고정)")
-    parser.add_argument("--noise-mode", type=str, default="ou", choices=["ou", "sine"])
+    parser.add_argument("--noise-mode", type=str, default="ou", choices=["ou"])   # sine은 R7에서 제거
     parser.add_argument("--noise-period", type=float, default=200.0)
     parser.add_argument("--offset-amps", type=str, default="0,0.005",
                         help="[--conditions 없을 때만] 비교할 offset_amp 목록(A 단위), 콤마 구분")
@@ -177,7 +177,7 @@ def main() -> None:
 
         for idx, (label, ref_lag, offset_amp, calib_period) in enumerate(conditions):
             seg = QFracRefSegmenter(
-                n1=0.35, n2=0.20, n_samples=2,
+                n2=0.20, n_seg=6,   # 분모(q_ref)만 보므로 세그먼트 배치는 결과와 무관
                 ref_lag=ref_lag, noise_amp=args.noise_amp,
                 noise_mode=args.noise_mode, noise_period_cycles=args.noise_period,
                 ref_seed=args.ref_seed, offset_amp=offset_amp,

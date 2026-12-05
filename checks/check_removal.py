@@ -16,6 +16,7 @@
   T 학습   : 작은 결정적 학습(TJU, 14에폭, 게이트 일부 닫힘) 로그·state_dict·게이트·요약·평가 = 기준
   E 파이프라인: run_pipeline 종료코드, 산출물 있음/없음, 남은 Step 5~7 실행
   D 하류   : run_noscen_sweep 패치·수집(R5부터)
+  X 추출   : Step 4 세그멘터·HI 추출 재실행 = 기준(R7부터, checks/probe_extract.py)
   H 무결성 : 실제 parameters.py 불변, 임시 run 폴더 정리
 """
 
@@ -41,6 +42,7 @@ import _lib as L  # noqa: E402
 # 단계 정의(누적 적용)
 # ═══════════════════════════════════════════════════════════════════════════
 LEGACY_MODULE = "model_lib/utils/legacy_config.py"   # 옛 키 이름을 알아도 되는 유일한 파일
+LEGACY_TAG_MODULE = "common/scenario/path_tag.py"     # 옛 축 설정의 폴더 태그를 만드는 파일(R7)
 
 STAGE_SPEC: dict[str, dict] = {
     "R1": dict(
@@ -119,11 +121,32 @@ STAGE_SPEC: dict[str, dict] = {
     "R6": dict(title="폴더 번호 재정렬(8_train→5_train, 9_eval→6_eval)", tokens=["8_train", "9_eval"],
                removed_paths=["8_train", "9_eval"], param_keys=[], cfg_keys=[], log_cols=[], summary_keys=[],
                files_gone=[], metrics_gone=[], split_json_gone=[]),
+    "R7": dict(
+        title="세그멘터 정리 + 모델 잔재(웜스타트·시나리오별 헤드 투영)",
+        tokens=["QFracWide", "q_frac_wide import", "spec_from_qfrac", "QFracSegmenter", "common.scenario.qfrac",
+                "_random_seg", "sample_random_windows", "_zone_bounds", "_zone_of_segment", "_ZONES",
+                "_COLLAPSE_TO_MID_NMID", "_full_range_tiling", "_track_zone_coverage", "_tile_zone",
+                "_merge_below_min_pts", "_n2_rng", "_n2_range", "_noise_frac_sine", "n_attempted",
+                "candidate_n_points", "_merge_coverage", "_save_coverage_stats", "_qfw_tag", "_rand_suffix",
+                "seg_diagnose", "n_gate_groups", "branch_scen_gates", "_gate_group", "WARMSTART", "warmstart",
+                "scen_head_embed", "scen_embeds", "n_scen_embed", "FIXED_CANONICAL_DATA_DIR",
+                "FIXED_CANONICAL_SEG_DATA_DIR"],
+        removed_paths=["common/scenario/q_frac_wide.py", "common/scenario/qfrac.py", "common/scenario/_random_seg.py",
+                       "common/scenario/_curves.py", "4_hi_analysis/tools/seg_diagnose.py"],
+        param_keys=["ACTIVE_WARMSTART_BRANCH_EPOCH", "FIXED_CANONICAL_DATA_DIR", "FIXED_CANONICAL_SEG_DATA_DIR"],
+        cfg_keys=[],
+        log_cols=[],
+        summary_keys=["warmstart_branch_epoch"],
+        files_gone=[],
+        metrics_gone=[],
+        split_json_gone=[],
+    ),
 }
 
 STEPS_EXPECTED = {
     "R0": [1, 2, 3, 4, 5, 6, 7, 8, 9], "R1": [1, 2, 3, 4, 5, 6, 7, 8, 9], "R2": [1, 2, 3, 4, 5, 6, 8, 9],
     "R3": [1, 2, 3, 4, 5, 8, 9], "R4": [1, 2, 3, 4, 8, 9], "R5": [1, 2, 3, 4, 8, 9], "R6": [1, 2, 3, 4, 5, 6],
+    "R7": [1, 2, 3, 4, 5, 6],
 }
 
 
@@ -146,13 +169,21 @@ def train_step(stage: str) -> int:
     return 5 if L.stage_idx(stage) >= 6 else 8
 
 
-def scan_files(stage: str) -> list[Path]:
-    """금지 토큰 검사 대상 — 남는 파이프라인 코드. 5~7 스텝 폴더는 통째로 지워지므로 제외."""
+def scan_files(stage: str, token_stage: str | None = None) -> list[Path]:
+    """금지 토큰 검사 대상 — 남는 파이프라인 코드. 5~7 스텝 폴더는 통째로 지워지므로 제외.
+    token_stage가 R7 이상이면(세그멘터 정리 토큰) common/·Step 4 진입 코드·3_integrity 스크립트도 본다
+    (앞 단계 토큰은 앞 단계 범위 그대로 — 이 폴더들의 옛 주석까지 새로 걸지 않도록)."""
     k = L.stage_idx(stage)
     files = [L.ROOT / "parameters.py", L.ROOT / "run_pipeline.py"]
     if k >= 5:
         files.append(L.ROOT / "run_noscen_sweep.py")
-    for d in ("model_lib", train_dir(stage), eval_dir(stage)):
+    dirs = ["model_lib", train_dir(stage), eval_dir(stage)]
+    if token_stage is not None and L.stage_idx(token_stage) >= 7:
+        dirs.append("common")
+        files += [L.ROOT / "4_hi_analysis" / "logics.py", L.ROOT / "4_hi_analysis" / "hi_correlation.py",
+                  L.ROOT / "3_integrity" / "test_qfref_hold.py", L.ROOT / "3_integrity" / "plot_qfref_noise_offset.py",
+                  L.ROOT / "data_directories.py"]
+    for d in dirs:
         base = L.ROOT / d
         if base.exists():
             files += [p for p in base.rglob("*.py") if "__pycache__" not in p.parts and "results" not in p.parts]
@@ -208,20 +239,22 @@ def group_S(stage: str, R: Results) -> None:
             bad.append(f"{p.relative_to(L.ROOT)}: {e.msg.splitlines()[-1] if e.msg else e}")
     R.add("S1", f"파이썬 파일 {len(targets)}개 컴파일", not bad, "; ".join(bad[:5]))
 
-    # S2 금지 토큰
+    # S2 금지 토큰(토큰을 정한 단계별로 검사 범위가 다름 — scan_files 참고)
     tokens = cum(stage, "tokens")
     if tokens:
-        hits = []
-        for f in scan_files(stage):
-            rel = str(f.relative_to(L.ROOT)).replace("\\", "/")
-            if rel == LEGACY_MODULE:
-                continue
-            for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
-                for t in tokens:
-                    if t in line:
-                        hits.append(f"{rel}:{n} '{t}'")
+        hits, scanned = [], set()
+        for ts in L.STAGES[1: L.stage_idx(stage) + 1]:
+            for f in scan_files(stage, ts):
+                rel = str(f.relative_to(L.ROOT)).replace("\\", "/")
+                scanned.add(rel)
+                if rel in (LEGACY_MODULE, LEGACY_TAG_MODULE):
+                    continue
+                for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+                    for t in STAGE_SPEC[ts]["tokens"]:
+                        if t in line:
+                            hits.append(f"{rel}:{n} '{t}'")
         R.add("S2", f"금지 토큰 {len(tokens)}종이 남은 코드에 없음", not hits,
-              f"{len(hits)}건: " + "; ".join(hits[:8]) if hits else f"검사 파일 {len(scan_files(stage))}개")
+              f"{len(hits)}건: " + "; ".join(hits[:8]) if hits else f"검사 파일 {len(scanned)}개")
     else:
         R.add("S2", "금지 토큰(해당 단계 없음)", True, info=True)
 
@@ -643,6 +676,92 @@ print("@@" + json.dumps(res, ensure_ascii=False))
 
 
 # ═══════════════════════════════════════════════════════════════════════════
+# X Step 4 추출(R7부터)
+# ═══════════════════════════════════════════════════════════════════════════
+GOLD_X = L.GOLDEN / "X" / "extract.pkl"
+_LEGACY_AXIS = {   # 세그멘터가 "레거시"로 거부해야 하는 옛 축 설정
+    "존 배치(n1·n_samples)": {"n1": 0.35, "n2": 0.2, "n_samples": 2},
+    "존 라벨(assign=position_bin)": {"n2": 0.2, "n_seg": 6, "assign": "position_bin"},
+    "tile_scope=zone": {"n2": 0.2, "n_seg": 6, "tile_scope": "zone"},
+    "랜덤 창(random_segment)": {"n2": 0.2, "n_seg": 6, "random_segment": True},
+    "n2 범위 모드": {"n2": 0.2, "n_seg": 6, "n2_start": 0.1, "n2_end": 0.3},
+    "사인파 노이즈": {"n2": 0.2, "n_seg": 6, "noise_mode": "sine"},
+}
+
+
+def run_probe_extract(dst: Path) -> tuple[bool, str]:
+    rc, t = L.run([L.PY, L.CHECKS / "probe_extract.py", dst], L.base_env(), dst.with_suffix(".log"), timeout=1800)
+    return rc == 0, L.tail(dst.with_suffix(".log"), 8) if rc else f"{t:.0f}s"
+
+
+def compare_X(new_p: Path, gold_p: Path, R: Results) -> None:
+    import pickle
+
+    import pandas as pd
+
+    a, b = pickle.load(open(gold_p, "rb")), pickle.load(open(new_p, "rb"))
+
+    def same(x, y) -> bool:
+        try:
+            pd.testing.assert_frame_equal(x, y, check_exact=True)
+            return True
+        except AssertionError:
+            return False
+
+    bad_g, bad_s, nrow = [], [], 0
+    for ds, g in a["cells"].items():
+        n = b["cells"][ds]
+        for k in ("seg", "cycle"):
+            if g["cell"] != n["cell"] or not same(g[k], n[k]):
+                bad_g.append(f"{ds}/{k}")
+            st = n["stored_" + k]
+            cols = list(st.columns)
+            if list(n[k].columns) != cols or not same(n[k][cols].reset_index(drop=True), st.reset_index(drop=True)):
+                bad_s.append(f"{ds}/{k}")
+        nrow += len(n["seg"])
+    cells = ", ".join(f"{ds} {v['cell']}" for ds, v in b["cells"].items())
+    R.add("X1", f"셀 3개 재추출(세그먼트 {nrow:,}행 + 사이클 행) = R6 코드 기준값(비트 동일)", not bad_g,
+          str(bad_g) if bad_g else cells)
+    R.add("X2", "재추출 = 저장된 K-6 데이터(seg·cycle pkl, 열 순서·값 비트 동일)", not bad_s, str(bad_s))
+    spec_ok = (b["spec"]["code"] == a["spec"]["code"] == b["spec"]["data"]
+               and json.loads(b["spec"]["code"]) == json.loads(b["spec"]["data_ncm"]))
+    R.add("X3", "ScenarioSpec json = 기준 = 데이터 폴더(lfp·ncm)의 scenario_spec.json", spec_ok)
+    bad_t = [k for k in a["tags"] if a["tags"][k] != b["tags"].get(k)]
+    R.add("X4", f"축 설정 {len(a['tags'])}종(현재·옛 nf·옛 존·랜덤·n2 범위 등)의 폴더 태그 = 기준 "
+          f"(parameters·logics lfp·ncm)", not bad_t and set(a["tags"]) == set(b["tags"]), str(bad_t))
+
+
+def group_X(stage: str, wdir: Path, R: Results) -> None:
+    if L.stage_idx(stage) < 7:
+        return
+    print("\n[X] Step 4 추출 재실행", flush=True)
+    new_p = wdir / "X" / "extract.pkl"
+    ok, info = run_probe_extract(new_p)
+    if not ok:
+        R.add("X0", "probe_extract.py 실행", False, info)
+    else:
+        compare_X(new_p, GOLD_X, R)
+    rc, _ = L.run([L.PY, L.ROOT / "3_integrity" / "test_qfref_hold.py"], L.base_env(), wdir / "X" / "hold.log")
+    R.add("X5", "3_integrity/test_qfref_hold.py(기준 용량 고정·노이즈 단위 테스트 6개) 통과", rc == 0,
+          "" if rc == 0 else L.tail(wdir / "X" / "hold.log", 8))
+    code = ("import json, sys; from common.scenario import get_segmenter\n"
+            f"cases = {_LEGACY_AXIS!r}\nout = {{}}\n"
+            "for k, c in cases.items():\n"
+            "    try:\n        get_segmenter('q_frac_ref', {'q_frac_ref': c}); out[k] = None\n"
+            "    except ValueError as e:\n        out[k] = str(e)\n"
+            "print('@@' + json.dumps(out, ensure_ascii=False))")
+    out = subprocess.run([L.PY, "-c", code], cwd=str(L.ROOT), capture_output=True, text=True, encoding="utf-8",
+                         env=L.base_env())
+    try:
+        res = json.loads(out.stdout.split("@@", 1)[1])
+        bad = [k for k, m in res.items() if not m or "레거시" not in m]
+        R.add("X6", f"옛 축 설정 {len(res)}종(존 배치·존 라벨·zone·랜덤·n2 범위·사인파) 세그멘터 생성 거부", not bad,
+              str(bad))
+    except Exception as e:  # noqa: BLE001
+        R.add("X6", "옛 축 설정 거부", False, (out.stderr or str(e))[-400:])
+
+
+# ═══════════════════════════════════════════════════════════════════════════
 # 기록
 # ═══════════════════════════════════════════════════════════════════════════
 LEDGER = L.GOLDEN / "ledger.json"
@@ -734,6 +853,12 @@ def main() -> None:
     if args.quick:
         print(f"\n[quick] 실패 {R.n_fail}")
         sys.exit(1 if R.n_fail else 0)
+
+    # X(R7부터) — Step 4 세그멘터·추출
+    if L.stage_idx(stage) >= 7:
+        t = time.time()
+        group_X(stage, wdir, R)
+        R.timing["X"] = time.time() - t
 
     # C
     print("\n[C] 단계 0 run 6개 CPU 재평가", flush=True)

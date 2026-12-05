@@ -65,7 +65,8 @@ CELLS = {
     "eq": (1e-4 / 3, "λ 3.33e-5 (옛 nf와 같은 게이트당 압력)"),
     "l4": (1e-4, "λ 1e-4 (같은 숫자 λ)"),
 }
-# 옛 nf 데이터의 축 설정(_struct_1201 nf = 옛 정준 축 + assign none + tile_scope full)
+# 옛 nf 데이터의 축 설정(_struct_1201 nf = 옛 정준 축 + assign none + tile_scope full).
+# 세그멘터는 이 설정을 거부하지만(R7) 폴더 이름(path_tag)은 그대로 만들어 옛 데이터를 찾는 데 쓴다.
 OLD_NF_AXIS = {"n1": 0.35, "n2": 0.20, "n_samples": 2, "ref_lag": 1, "noise_amp": 0.03, "noise_mode": "ou",
                "noise_period_cycles": 200.0, "min_pts": 5, "calibration_period": 100, "offset_amp": 0.005,
                "assign": "none", "tile_scope": "full"}
@@ -149,7 +150,6 @@ def _common(text: str, ds: str) -> str:
         (r'^ACTIVE_CKPT_SELECT_RULE = "[a-z]+"', 'ACTIVE_CKPT_SELECT_RULE = "tiebreak"'),
         (r'^ACTIVE_REG_LOSS = "\w+"', 'ACTIVE_REG_LOSS = "mse"'),
         (r'^ACTIVE_SOH_BIN_WEIGHT_EDGES = .+$', 'ACTIVE_SOH_BIN_WEIGHT_EDGES = None'),
-        (r'^ACTIVE_WARMSTART_BRANCH_EPOCH = \S+', 'ACTIVE_WARMSTART_BRANCH_EPOCH = None'),
         (r'^ACTIVE_SOC_REF_TO_REGRESSION = (True|False)', 'ACTIVE_SOC_REF_TO_REGRESSION = False'),
         (r'^ACTIVE_HI_COST_WEIGHTED_L0 = (True|False)', 'ACTIVE_HI_COST_WEIGHTED_L0 = False'),
         (r'^ACTIVE_MAX_EPOCHS = \S+', 'ACTIVE_MAX_EPOCHS = None'),

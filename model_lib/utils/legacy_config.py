@@ -19,6 +19,7 @@ _MODEL_KEYS = {
     "probe_union_into_scen": False,
     "l0_separate": False,
     "d_probe": _ANY,                       # 분류 헤드 폭 — 헤드가 없으므로 무관
+    "scen_head_embed": False,              # 시나리오별 회귀 헤드 투영(R7에서 제거)
 }
 _LOSS_KEYS = {
     "lambda_scen": 0,                      # 분류 CE 가중치
@@ -36,6 +37,7 @@ _SUMMARY_KEYS = {
     "kernel_scope": _ANY,
     "synergy_groups_json": _FALSY,         # 시너지 그룹 게이트(R3에서 제거)
     "interaction_json": _FALSY,            # 상호작용 검정 기반 공유 게이트(R4에서 제거)
+    "warmstart_branch_epoch": _FALSY,      # 공유 게이트 웜스타트 후 분기(R7에서 제거)
 }
 
 
@@ -58,7 +60,7 @@ def _bad(section: dict | None, rules: dict, where: str) -> list[str]:
 
 def _raise(bad: list[str], what: str) -> None:
     if bad:
-        raise LegacyRunError(f"시나리오/분류기/커널/시너지/공유 게이트 레거시 {what}: " + "; ".join(bad)
+        raise LegacyRunError(f"시나리오/분류기/커널/시너지/공유 게이트/웜스타트 레거시 {what}: " + "; ".join(bad)
                              + " — 이 설정은 현재 코드로 재현할 수 없습니다.")
 
 

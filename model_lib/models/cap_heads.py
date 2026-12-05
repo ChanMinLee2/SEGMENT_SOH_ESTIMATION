@@ -99,7 +99,6 @@ class TransformerHead(nn.Module):
         readout: str = "mean",
         attn_off: bool = False,
         n_out: int = 1,
-        n_scen_embed: int = 0,
     ):
         super().__init__()
         if hi_tokens not in ("block", "category"):
@@ -117,20 +116,8 @@ class TransformerHead(nn.Module):
             self.cat_sizes = [n for _, n in get_hi_category_counts()]
             self.scen_embed = None
             self.cat_embeds = nn.ModuleList([nn.Linear(n, d_model) for n in self.cat_sizes])
-        elif n_scen_embed > 0:
-            # 2026-12-02 scen_head_embed: raw HI 블록 투영을 시나리오별로 둔다(scen_embeds[s]).
-            # 게이트 서브셋만 시나리오별이고 투영 가중치는 공유이던 구조에서, 서브셋과 가중치를
-            # 함께 시나리오별로 만든다. 모두 같은 값으로 초기화해 공유 헤드에서 출발하게 한다.
-            # 꺼져 있으면(0) 이 분기를 안 타서 state_dict 키(scen_embed)가 기존과 같다.
-            first = nn.Linear(N_HI, d_model)
-            self.scen_embed = None
-            self.scen_embeds = nn.ModuleList([first] + [nn.Linear(N_HI, d_model) for _ in range(n_scen_embed - 1)])
-            for lin in list(self.scen_embeds)[1:]:
-                lin.load_state_dict(first.state_dict())
         else:
             self.scen_embed = nn.Linear(N_HI, d_model)
-        if n_scen_embed <= 0 or hi_tokens == "category":
-            self.scen_embeds = None
         self.cls_token = nn.Parameter(torch.randn(1, 1, d_model) * 0.02) if readout == "cls" else None
         self.meta_embed  = nn.Linear(2, d_model)
         self.cnn_embed   = nn.Linear(_D_CNN, d_model) if with_raw_cnn else None
@@ -146,21 +133,9 @@ class TransformerHead(nn.Module):
         self.encoder = nn.TransformerEncoder(enc_layer, num_layers=n_layers)
         self.output  = nn.Linear(d_model, n_out)
 
-    def forward(self, x: torch.Tensor, scen_idx: torch.Tensor | None = None) -> torch.Tensor:
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         # x: (B, N_HI [+3] + 2)
-        # scen_idx: scen_head_embed일 때만 필요(세그먼트별 시나리오 → scen_embeds[s])
-        if self.scen_embeds is not None:
-            if scen_idx is None:
-                raise ValueError("scen_head_embed=True인 TransformerHead는 scen_idx가 필요합니다.")
-            scen_x = x[:, :N_HI]
-            t1 = torch.zeros(x.size(0), self.scen_embeds[0].out_features, dtype=x.dtype, device=x.device)
-            for s, lin in enumerate(self.scen_embeds):
-                sel = scen_idx == s
-                if sel.any():
-                    t1[sel] = lin(scen_x[sel])
-            tokens = [t1.unsqueeze(1)]
-            offset = N_HI
-        elif self.hi_tokens == "category":
+        if self.hi_tokens == "category":
             tokens, start = [], 0
             for n, emb in zip(self.cat_sizes, self.cat_embeds):
                 tokens.append(emb(x[:, start: start + n]).unsqueeze(1))   # (B, 1, d)
@@ -318,8 +293,7 @@ class ResNetTabHead(nn.Module):
 # 팩토리
 # ---------------------------------------------------------------------------
 
-def build_cap_head(model_cfg: dict, d_head: int = 128, dropout: float = 0.1,
-                    n_scenarios: int = 0) -> nn.Module:
+def build_cap_head(model_cfg: dict, d_head: int = 128, dropout: float = 0.1) -> nn.Module:
     """
     model_cfg 의 regression_model 값에 따라 적절한 헤드를 반환한다.
     model_cfg 가 비어 있거나 키가 없으면 MLPHead (Phase 1 기본 동작).
@@ -355,14 +329,6 @@ def build_cap_head(model_cfg: dict, d_head: int = 128, dropout: float = 0.1,
     if n_out > 1 and rtype != "transformer":
         raise NotImplementedError(f"reg_loss='hl_gauss'는 아직 transformer 헤드만 지원합니다 (rtype={rtype}).")
 
-    # scen_head_embed(2026-12-02): raw HI 블록 투영을 시나리오별로 — transformer·block 토큰만.
-    scen_head_embed = bool(model_cfg.get("scen_head_embed", False))
-    if scen_head_embed:
-        if rtype != "transformer" or model_cfg.get("tr_hi_tokens", "block") != "block":
-            raise NotImplementedError("scen_head_embed=True는 transformer 헤드(tr_hi_tokens='block')만 지원합니다.")
-        if n_scenarios <= 0:
-            raise ValueError("scen_head_embed=True면 build_cap_head에 n_scenarios를 넘겨야 합니다.")
-
     head_in = _HEAD_IN_WITH_CNN if with_raw_cnn else _HEAD_IN
     if soc_ref:
         head_in += 1
@@ -381,7 +347,6 @@ def build_cap_head(model_cfg: dict, d_head: int = 128, dropout: float = 0.1,
             readout=model_cfg.get("tr_readout", "mean"),
             attn_off=bool(model_cfg.get("tr_attn_off", False)),
             n_out=n_out,
-            n_scen_embed=n_scenarios if scen_head_embed else 0,
         )
 
     if rtype in ("i_transformer", "itransformer"):

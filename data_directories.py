@@ -36,5 +36,5 @@ DATA_4_HI_ROOT_STR = str(DATA_4_HI_ROOT).replace("\\", "/")
 
 # 4_hi_analysis 내부 pkl 캐시(hi_features*.pkl, outputs/**/*.pkl) — .py 코드 파일은
 # 그대로 C:(임포트·실행 위치)에 있고, 이 상수는 그 코드가 저장/조회하는 pkl 캐시 위치만
-# 가리킨다(4_hi_analysis/hi_correlation.py, seg_diagnose.py 참고).
+# 가리킨다(4_hi_analysis/hi_correlation.py 참고).
 PKL_CACHE_ROOT = _D_ROOT / "4_hi_analysis"

@@ -21,7 +21,7 @@ from tqdm.auto import tqdm
 
 import constants as C
 from common.scenario import get_segmenter
-from common.scenario.q_frac_ref import calib_path_tag, n2_path_tag, offset_path_tag
+from common.scenario.path_tag import axis_path_tag
 # 세그먼트 HI 계산 로직의 단일 소스는 tools/hi_compute.py(2026-09-29 tools/로 이동
 # — hi_correlation.py 전용 오케스트레이션이 아니라 여러 tools/ 스크립트가 함께
 # 참조하는 독립 계산 레지스트리라서 logics.py 소유로 두지 않는다) — stat/diff/
@@ -85,7 +85,7 @@ def _dtw_batch(queries: np.ndarray, bol: np.ndarray) -> np.ndarray:
 
     입력을 미리 float32로 캐스팅해 뺄셈 단계에서 float64 임시 배열이 안 생기게 하고,
     N을 C._DTW_CHUNK 단위로 나눠 처리해 (N,n,n) 배열의 피크 메모리가 N(=그 셀·시나리오의
-    곡선 인스턴스 총합, 장수명 셀 × n_samples면 수천 단위까지 커질 수 있음)에 비례해
+    곡선 인스턴스 총합, 장수명 셀 × 세그먼트 수면 수천 단위까지 커질 수 있음)에 비례해
     무한정 커지지 않게 한다(2026-08-17, 실제 HUST 장수명 셀에서 메모리 부족 실측).
     """
     N, n = queries.shape
@@ -197,14 +197,13 @@ def _extract_segment_rows(rec_iter, spec_names: list, dataset: str, cell_id: str
             "segment_id": int(_rec.scenario_id),
             "seg_name": seg,
             "scen": scen_lookup.get(seg, 0),
-            # assign="none"(no_scen 대조군)이라도 사후 존별 재분리가 가능하도록
-            # 원본 존/위치 정보를 그대로 보존한다(docs/260816_RESULTS.md §5-4).
+            # zone: 옛 존 이름 열(지금은 방향 이름 "chg"/"dis"). 위치는 q_frac_lo/hi로 본다.
             "zone": _rec.meta.get("zone"),
             "q_frac_lo": _rec.meta.get("q_frac_lo"),
             "q_frac_hi": _rec.meta.get("q_frac_hi"),
             # 2026-10-20: ACTIVE_SOC_REF_TO_REGRESSION 실험용 — q_frac의 분모로 쓰인
-            # (노이즈 낀) 참조용량 절대값(Ah). q_frac_wide.py::_extract의 q_tot
-            # 그대로(q_frac_ref 축이면 ref_lag/노이즈/재보정까지 반영된 값).
+            # (노이즈 낀) 참조용량 절대값(Ah). common/scenario/q_frac_ref.py::_extract의 q_tot
+            # 그대로(ref_lag/노이즈/재보정까지 반영된 값).
             "q_ref": _rec.meta.get("q_ref"),
         }
         _srow.update(_strip_seg_suffix(_seg_stat(vs, ims, dts, qcs, seg), seg))
@@ -282,16 +281,14 @@ def _apply_batched_morph_distances(curve_buf: dict) -> None:
 
 
 def _extract_one_cell(args) -> tuple:
-    """반환: (seg_rows, cycle_rows, coverage).
+    """반환: (seg_rows, cycle_rows).
 
     seg_rows: 세그먼트 인스턴스 1개당 행 1개(native seg 포맷, HI 컬럼 접미사 없음) —
-      모델 학습 입력(5_train)이 실제로 읽는 데이터. 한 (사이클,시나리오)에 n_samples개면
-      n_samples개 행이 그대로 남는다(2026-08-16 이전엔 row.update() 덮어쓰기로 마지막
-      1개만 남았음 — docs/260816_RESULTS.md 참고).
+      모델 학습 입력(5_train)이 실제로 읽는 데이터. 한 (사이클, 방향)에 세그먼트 k개면
+      k개 행이 그대로 남는다.
     cycle_rows: 사이클 1개당 행 1개, dataset/cell_id/cycle/capacity_Ah만 포함(2026-09-28
       이전엔 완전 사이클 Global HI(G01~G15)도 여기 같이 있었으나 진단/시각화 전용이라
       계산 자체를 없앴다 — capacity_Ah 컬럼만 여전히 실사용, 아래 주석 참고).
-    coverage: random_segment 세그먼터에서만 채워지고, 그 외에는 빈 dict.
 
     단계별로 헬퍼에 위임하는 얇은 오케스트레이터다(2026-09-29 분리 —
     예전엔 5가지 관심사(인자 해석/pkl 로드/방전 추출/충전 추출/배치 거리계산)가
@@ -319,7 +316,7 @@ def _extract_one_cell(args) -> tuple:
 
     _loaded = _load_cell_pkl(Path(pkl_path_str))
     if _loaded is None:
-        return [], [], {}
+        return [], []
     df_all, dataset, cell_id = _loaded
 
     seg_rows: list[dict] = []      # 세그먼트 인스턴스별 행 (native seg 포맷)
@@ -400,28 +397,21 @@ def _extract_one_cell(args) -> tuple:
     if _progress_q is not None and _progress_local > 0:
         _progress_q.put(_progress_local)
 
-    return seg_rows, cycle_rows, dict(getattr(_segmenter, "coverage", {}) or {})
+    return seg_rows, cycle_rows
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _merge_coverage(dst: dict, src: dict) -> None:
-    """coverage 딕트 병합: scenario -> [covered, total] 합산."""
-    for k, v in (src or {}).items():
-        c = dst.setdefault(k, [0, 0])
-        c[0] += v[0]; c[1] += v[1]
-
-
 def extract_dataset_cells(
     pkl_dir: Path,
     n_workers: int = 4,
-    axis: str = "qfrac",
+    axis: str = "q_frac_ref",
     axis_cfg: dict | None = None,
 ) -> tuple:
     """한 데이터셋 디렉터리(MIT 또는 HUST) 안의 전체 셀에 대해 _extract_one_cell을
     병렬(ProcessPoolExecutor) 또는 직렬로 돌리고 결과를 이어붙여 반환한다
 
-    반환: (df_seg, df_cycle, coverage). coverage는 random_segment 시에만 채워짐(그 외 빈 dict).
+    반환: (df_seg, df_cycle).
 
     df_seg: 세그먼트 인스턴스별 HI(native seg 포맷, 모델 학습 입력). df_cycle: 사이클별
     dataset/cell_id/cycle/capacity_Ah 행(cycle 포맷, 완전 사이클 HI 없음). 둘 다 이
@@ -432,11 +422,10 @@ def extract_dataset_cells(
     _axis_cfg = axis_cfg or {}
     all_seg: list = []
     all_cyc: list = []
-    coverage: dict = {}
     if n_workers <= 1:
         for f in tqdm(files, desc=pkl_dir.name):
-            seg_rows, cyc_rows, cov = _extract_one_cell((str(f), axis, _axis_cfg))
-            all_seg.extend(seg_rows); all_cyc.extend(cyc_rows); _merge_coverage(coverage, cov)
+            seg_rows, cyc_rows = _extract_one_cell((str(f), axis, _axis_cfg))
+            all_seg.extend(seg_rows); all_cyc.extend(cyc_rows)
     else:
         # 파일 완료 단위 tqdm(pbar)만으로는 큰 파일이 많이 배정된 초반에 진행률이
         # 한참 안 움직이는 것처럼 보임 → Manager 큐로 워커의 사이클 처리량을
@@ -462,8 +451,8 @@ def extract_dataset_cells(
                     for f in files}
             with tqdm(total=len(files), desc=pkl_dir.name, position=0) as pbar:
                 for fut in as_completed(futs):
-                    seg_rows, cyc_rows, cov = fut.result()
-                    all_seg.extend(seg_rows); all_cyc.extend(cyc_rows); _merge_coverage(coverage, cov)
+                    seg_rows, cyc_rows = fut.result()
+                    all_seg.extend(seg_rows); all_cyc.extend(cyc_rows)
                     pbar.update(1)
 
         _stop_evt.set()
@@ -473,7 +462,6 @@ def extract_dataset_cells(
     return (
         pd.DataFrame(all_seg) if all_seg else pd.DataFrame(),
         pd.DataFrame(all_cyc) if all_cyc else pd.DataFrame(),
-        coverage,
     )
 
 
@@ -487,7 +475,7 @@ def build_flat_correlation_df(df_seg: pd.DataFrame, df_cycle: pd.DataFrame) -> p
     docs/260816_RESULTS.md) 이 함수의 출력은 **학습에 쓰이지 않는다** — compute_correlations/
     plot_correlation/_plot_sample_hi가 기대하는 "사이클당 1행, 시나리오별 _{seg} 접미사
     컬럼" 형태를 맞춰주기 위한 순수 시각화·진단용 재구성이다. 같은 (사이클,시나리오)의
-    n_samples개 세그먼트는 여기서 평균만 낸다 — 이 평균이 모델 입력에 영향을 주지 않으므로
+    여러 세그먼트는 여기서 평균만 낸다 — 이 평균이 모델 입력에 영향을 주지 않으므로
     "세그먼트 단위로 독립 학습"이라는 목표와 충돌하지 않는다.
     """
     if df_cycle.empty:
@@ -519,7 +507,7 @@ def _save_sample_csvs(per_ds: dict) -> None:
 
     per_ds: {dataset_name: (df_cycle, df_seg)}.
 
-    seg CSV엔 이제 그 사이클의 세그먼트 인스턴스가 (n_samples개면) 여러 행으로 그대로
+    seg CSV엔 이제 그 사이클의 세그먼트 인스턴스가 여러 행으로 그대로
     남는다 — 예전엔 시나리오당 1행으로 뭉개진 걸 저장했었다.
     """
     sample_dir = C.HI_ROOT / "samples"
@@ -546,7 +534,7 @@ def _save_per_cell_hi(
     df_seg: pd.DataFrame,
     df_cycle: pd.DataFrame,
     dataset: str,
-    axis: str = "qfrac",
+    axis: str = "q_frac_ref",
 ) -> tuple:
     """이미 cycle/seg 형식으로 나뉜 DataFrame을 셀별 pkl로 저장.
 
@@ -571,107 +559,6 @@ def _save_per_cell_hi(
     return df_cycle, df_seg
 
 
-def _rand_suffix(axis_cfg: dict) -> str:
-    """random_segment=True 면 경로 태그에 붙일 suffix (_random-L{seg_len_pts}), 아니면 빈 문자열.
-    train_scr/train_classifier._axis_dir_from_spec 와 동일 규칙."""
-    if not axis_cfg.get("random_segment", False):
-        return ""
-    return f"_random-L{int(axis_cfg.get('seg_len_pts', 20))}"
-
-
-def _qfw_tag(axis_cfg: dict) -> str:
-    """q_frac_wide 파라미터 → 파일/디렉터리 식별 태그."""
-    n1 = int(round(axis_cfg.get("n1", 0.4) * 100))
-    # n2 조각: 고정 n2면 "n2-20%", q_frac_ref n2 범위 모드면 "n2-10~30%s10"
-    # (네 곳 공통 규칙 — common/scenario/q_frac_ref.n2_path_tag 참고)
-    n2_frag = n2_path_tag(axis_cfg)
-    ns = int(axis_cfg.get("n_samples", 4))
-    # 2026-08-10: min_pts 기본값(10)이 아니면 접미사 — 세그먼트 최소 포인트 임계값이
-    # 달라지면 완전히 다른 데이터이므로 반드시 다른 경로에 저장(confound 방지, §4.6).
-    min_pts = int(axis_cfg.get("min_pts", 10))
-    minpts_sfx = f"_minpts{min_pts}" if min_pts != 10 else ""
-    # assign="none"(시나리오-only 대조군, docs/260816_RESULTS.md §5 no_scen)이나
-    # "mid_nmid"(4시나리오, 게이트 파편화 dose-response 중간점, 2026-09-16 추가)면
-    # 반드시 다른 경로에 저장 
-    _assign = axis_cfg.get("assign", "position_bin")
-    assign_sfx = {"position_bin": "", "none": "_noscen", "mid_nmid": "_midnmid"}.get(_assign, f"_{_assign}")
-    # 2026-09-09: tile_scope("zone"|"full")를 assign과 분리(라벨 유무 vs 배치 방식,
-    # docs/0909_RESULTS.md) — 명시적으로 준 경우만 접미사(미지정 시 기존 assign 연동
-    # 동작과 100% 동일한 경로를 써야 하므로 빈 문자열 유지, 하위호환).
-    tile_scope = axis_cfg.get("tile_scope")
-    tile_scope_sfx = f"_tile{tile_scope}" if tile_scope is not None else ""
-    if axis_cfg.get("n_seg") is not None:
-        # 2026-12-04 full 배치 + 방향당 n_seg개 고정: n1·n_samples는 안 쓰이므로 태그에서 뺀다
-        # (parameters._qfref_axis_tag와 같은 공식)
-        from common.scenario.q_frac_wide import full_cover_n_seg   # 실제 개수 max(n_seg, ceil(1/n2))
-        return f"{n2_frag}_K-{full_cover_n_seg(axis_cfg['n_seg'], axis_cfg['n2'])}{_rand_suffix(axis_cfg)}{minpts_sfx}{assign_sfx}{tile_scope_sfx}"
-    return f"n1-{n1}%_{n2_frag}_N-{ns}{_rand_suffix(axis_cfg)}{minpts_sfx}{assign_sfx}{tile_scope_sfx}"
-
-
-def _qfref_tag(axis_cfg: dict) -> str:
-    """q_frac_ref 파라미터 → 파일/디렉터리 식별 태그.
-
-    n1/n2/N은 q_frac_wide와 동일 규칙(부모 클래스 파라미터 상속) + ref_lag/noise_amp/
-    noise_period를 덧붙여 lag·노이즈 파라미터가 다르면 반드시 다른 경로에 저장되게 한다
-    """
-    base = _qfw_tag(axis_cfg)
-    lag = int(axis_cfg.get("ref_lag", 0))
-    noise_pct = int(round(axis_cfg.get("noise_amp", 0.03) * 100))
-    mode = str(axis_cfg.get("noise_mode", "ou"))
-    period = int(round(axis_cfg.get("noise_period_cycles", 200.0)))
-    return (f"{base}_lag-{lag}_noise-{noise_pct}%_{mode}-{period}"
-            f"{calib_path_tag(axis_cfg)}{offset_path_tag(axis_cfg)}")
-
-
-def _save_coverage_stats(path: Path, per_ds_cov: dict, axis: str, axis_cfg: dict) -> None:
-    """존 포인트 커버리지/누락 비율을 텍스트로 저장.
-
-    두 모드에서 채워진다 —
-      - random_segment=True: 랜덤 배치라 설계상 누락이 생김(그 비율을 재는 게 목적).
-      - q_frac_ref n2 범위 모드: 100% 커버리지가 **설계 조건**이므로, 여기 100% 미만이
-        찍히면 그건 "존 전체 포인트 수 < min_pts라 세그먼트를 못 만든 사이클"뿐이어야
-        한다(common/scenario/q_frac_ref.py 모듈 docstring 참고).
-    """
-    _n2_range = axis_cfg.get("n2_start") is not None and axis_cfg.get("n2_end") is not None
-    order = ["chg_lo", "chg_mid", "chg_hi", "dis_hi", "dis_mid", "dis_lo"]
-    lines = [
-        "=" * 72,
-        f"  존 포인트 커버리지 통계   (axis={axis}, cfg={json.dumps(axis_cfg, ensure_ascii=False)})",
-        "=" * 72,
-        "  누락 비율 = 1 - (어느 세그먼트에든 포함된 존 포인트 수 / 존 전체 포인트 수)",
-        ("  (n2 범위 모드: 랜덤 길이 타일링이라 커버율 100%가 조건 — 미달분은 "
-         "존 포인트 수 < min_pts인 사이클)"
-         if _n2_range else
-         "  (창 겹침은 covered 1회 집계; 랜덤 추출로 샘플링되지 못한 부분)"),
-        "",
-    ]
-    for ds, cov in per_ds_cov.items():
-        if not cov:
-            continue
-        lines.append(f"[{ds}]")
-        lines.append(f"  {'시나리오':<10}{'covered':>12}{'total':>12}{'커버율':>9}{'누락율':>9}")
-        lines.append("  " + "-" * 52)
-        tot_c = tot_t = 0
-        for name in order:
-            if name not in cov:
-                continue
-            c, t = cov[name]
-            tot_c += c; tot_t += t
-            covr = 100 * c / t if t else float("nan")
-            lines.append(f"  {name:<10}{c:>12,}{t:>12,}{covr:>8.1f}%{100-covr:>8.1f}%")
-        if tot_t:
-            allcov = 100 * tot_c / tot_t
-            lines.append("  " + "-" * 52)
-            lines.append(f"  {'전체':<10}{tot_c:>12,}{tot_t:>12,}{allcov:>8.1f}%{100-allcov:>8.1f}%")
-        lines.append("")
-    lines.append("=" * 72)
-    text = "\n".join(lines)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    print(text)
-    print(f"  누락 비율 저장: {path}")
-
-
 def resolve_cache_and_axis_dir(
     axis: str, axis_cfg: dict, dataset_group: str, cache_path: Path | None = None,
 ) -> tuple[Path, str]:
@@ -685,11 +572,10 @@ def resolve_cache_and_axis_dir(
     붙여 기존 lfp 결과와 절대 안 겹치게 한다(2026-09-05 신규).
     """
     cache_path = cache_path if cache_path is not None else C.CACHE_PATH
-    # 정식(v4) 축은 q_frac_ref 하나뿐(2026-09-24 비-정식 축 일괄 삭제) — 파라미터별
-    # 고유 경로 태그(_qfref_tag가 내부적으로 _qfw_tag를 재사용, n1/n2/N은 부모 클래스
-    # q_frac_wide와 동일 규칙).
+    # 축은 q_frac_ref 하나뿐 — 파라미터별 고유 경로 태그(common/scenario/path_tag.axis_path_tag,
+    # parameters._qfref_axis_tag와 같은 함수).
     if axis == "q_frac_ref":
-        _tag      = _qfref_tag(axis_cfg)
+        _tag      = axis_path_tag(axis_cfg)
         _cache    = cache_path.parent / f"hi_features_qfref_{_tag}.pkl"
         _axis_dir = f"q_frac_ref/{_tag}"
     else:
@@ -724,39 +610,36 @@ def load_cache(
 
 def extract_all_datasets(
     dataset_group: str, n_workers: int = 4,
-    axis: str = "qfrac", axis_cfg: dict | None = None,
-) -> tuple[dict, dict, dict]:
+    axis: str = "q_frac_ref", axis_cfg: dict | None = None,
+) -> tuple[dict, dict]:
     """(b) extract_dataset_cells을 데이터셋별로 돌려 전체 셀 HI를 추출(병렬) — 옛
     load_or_extract()의 3). 저장은 안 한다(save_extraction_results()가 담당) —
     "추출"과 "저장"을 분리해 한 데이터셋 끝날 때마다 바로 저장하던 예전 인터리브
     방식을 "전부 추출 → 전부 저장" 두 단계로 나눴다(최종 저장 결과는 동일).
 
-    반환: (seg_per_ds, cyc_per_ds, cov_per_ds) — 전부 {dataset_name: ...} dict.
+    반환: (seg_per_ds, cyc_per_ds) — 둘 다 {dataset_name: DataFrame} dict.
     """
     axis_cfg = dict(axis_cfg or {})
     ds_names = C.DATASET_GROUPS[dataset_group]
     seg_per_ds: dict = {}
     cyc_per_ds: dict = {}
-    cov_per_ds: dict = {}
     for ds_name in ds_names:
         print(f"=== {ds_name} HI 추출 (axis={axis}) ===")
-        seg_i, cyc_i, cov_i = extract_dataset_cells(_ds_dir(ds_name), n_workers=n_workers, axis=axis,
+        seg_i, cyc_i = extract_dataset_cells(_ds_dir(ds_name), n_workers=n_workers, axis=axis,
                                                      axis_cfg=axis_cfg)
         seg_per_ds[ds_name] = seg_i
         cyc_per_ds[ds_name] = cyc_i
-        cov_per_ds[ds_name] = cov_i
-    return seg_per_ds, cyc_per_ds, cov_per_ds
+    return seg_per_ds, cyc_per_ds
 
 
 def save_extraction_results(
-    seg_per_ds: dict, cyc_per_ds: dict, cov_per_ds: dict,
+    seg_per_ds: dict, cyc_per_ds: dict,
     axis: str, axis_cfg: dict, axis_dir: str, dataset_group: str,
 ) -> None:
     """(c) extract_all_datasets() 결과를 전부 저장 — 옛 load_or_extract()의 4)~7):
       4) _save_per_cell_hi — 데이터셋별 셀 단위 pkl
       5) _save_sample_csvs — 대표 셀 1개씩 사람이 보기 쉬운 CSV
       6) _segmenter.save_artifacts — 이번에 쓴 ScenarioSpec(축 파라미터) 저장
-      7) _save_coverage_stats — random_segment일 때만 존 커버리지 텍스트 저장
     """
     ds_names = C.DATASET_GROUPS[dataset_group]
 
@@ -773,10 +656,6 @@ def save_extraction_results(
     spec_dir.mkdir(parents=True, exist_ok=True)
     segmenter.save_artifacts(spec_dir)
     print(f"  ScenarioSpec 저장: {spec_dir / 'scenario_spec.json'}")
-
-    # 7) random_segment 누락 비율 텍스트 저장(coverage가 있을 때만)
-    if any(cov_per_ds.values()):
-        _save_coverage_stats(spec_dir / "coverage_stats.txt", cov_per_ds, axis, axis_cfg)
 
 
 def compute_correlations(df: pd.DataFrame, all_hi_keys: list, datasets: list | None = None) -> pd.DataFrame:
@@ -805,25 +684,15 @@ def compute_correlations(df: pd.DataFrame, all_hi_keys: list, datasets: list | N
 
 
 def _print_run_config(axis: str, axis_cfg: dict, workers: int, force: bool) -> None:
-    """HI 추출 실행 조건(축·파라미터·경로·랜덤옵션)을 터미널에 요약 출력."""
+    """HI 추출 실행 조건(축·파라미터·경로)을 터미널에 요약 출력."""
     try:
         _spec = get_segmenter(axis, {axis: axis_cfg}).get_spec()
         _params = _spec.params or {}
         _n_scen = _spec.n_scenarios
     except Exception:
         _params, _n_scen = dict(axis_cfg), "?"
-
     # 데이터 저장 경로 태그 (resolve_cache_and_axis_dir 와 동일 규칙)
-    if axis == "q_frac_ref":
-        _axis_dir = f"q_frac_ref/{_qfref_tag(axis_cfg)}"
-    else:
-        _axis_dir = axis
-
-    _is_rand = bool(axis_cfg.get("random_segment", False))
-    # q_frac_ref n2 범위 모드 — 세그먼트 길이가 고정이 아니라 격자에서 랜덤 추첨되고,
-    # 존을 100% 덮도록 타일링된다(common/scenario/q_frac_ref.py 모듈 docstring).
-    _n2_range = (axis_cfg.get("n2_start") is not None
-                 and axis_cfg.get("n2_end") is not None)
+    _axis_dir = f"q_frac_ref/{axis_path_tag(axis_cfg)}" if axis == "q_frac_ref" else axis
     w = 64
     print("\n" + "=" * w)
     print("  HI 추출 실행 조건")
@@ -831,23 +700,9 @@ def _print_run_config(axis: str, axis_cfg: dict, workers: int, force: bool) -> N
     print(f"  세그먼트 축      : {axis}   (시나리오 {_n_scen}개)")
     if _params:
         print(f"  축 파라미터      : {json.dumps(_params, ensure_ascii=False)}")
-    print(f"  random_segment  : {_is_rand}"
-          + (f"  (seg_len_pts={int(axis_cfg.get('seg_len_pts', 20))}, "
-             f"seed={int(axis_cfg.get('random_seed', 42))})" if _is_rand else "  (기존 격자 방식)"))
-    if _n2_range:
-        _step = float(axis_cfg.get("n2_step", 0.1))
-        _grid = [round(float(axis_cfg["n2_start"]) + j * _step, 10)
-                 for j in range(int(round((float(axis_cfg["n2_end"])
-                                           - float(axis_cfg["n2_start"])) / _step)) + 1)]
-        print(f"  n2 범위 모드     : True   길이 격자={_grid}  "
-              f"seed={int(axis_cfg.get('n2_seed', 20260903))}")
-        print(f"                    (존을 랜덤 길이로 타일링 — 커버리지 100% 보장, "
-              f"n_samples 무시)")
     print(f"  워커 수          : {workers}")
     print(f"  force 재추출     : {force}")
     print(f"  데이터 저장 경로 : _4_data_hi/{_axis_dir}/{{seg,cycle}}/")
-    if _is_rand:
-        print(f"  누락비율 저장    : _4_data_hi/{_axis_dir}/coverage_stats.txt")
     print("=" * w + "\n")
 
 

@@ -9,11 +9,8 @@ from __future__ import annotations
 
 # 대용량 중간 산출물 드라이브 루트(실제 경로는 data_directories.py가 관리)
 from data_directories import DATA_4_HI_ROOT
-# q_frac_ref 경로 태그 조각(n2/calib/offset) — 4_hi_analysis/logics.py의 _qfw_tag/
-# _qfref_tag와 공유하는 단일 소스(common/scenario/q_frac_ref.py 쪽 docstring 참고).
-# logics.py 자체(pandas/scipy 등 무거운 의존성)는 모든 스텝이 읽는 이 파일에서
-# import하지 않고, 이 세 조각 + 아래 _qfref_axis_tag()로 같은 공식만 재구성한다.
-from common.scenario.q_frac_ref import calib_path_tag, n2_path_tag, offset_path_tag
+# 축 설정 → Step 4 데이터 폴더 태그(유일한 소스, 옛 설정 태그 포함 — 4_hi_analysis/logics.py도 같은 함수)
+from common.scenario.path_tag import axis_path_tag
 
 # ═══════════════════════════════════════════════════════════════════════════
 # 자주 바꿔가며 쓰는 파라미터 — run_pipeline.py의 CLI 플래그로 노출됨
@@ -50,12 +47,6 @@ FIXED_HL_SIGMA_RATIO = 0.75             # hl_gauss 정답 분포 sigma = 칸 폭
 FIXED_HL_RANGE_MARGIN = (0.05, 0.03)    # 칸 범위 = [train 최소 SOH − 앞값, train 최대 SOH + 뒷값]
 ACTIVE_BATCH_SIZE = None               # 배치 크기. None=yaml 기본값(2048)
 ACTIVE_HI_COST_WEIGHTED_L0 = False      # L0 페널티에 HI 카테고리별 비용 가중 적용 여부
-ACTIVE_WARMSTART_BRANCH_EPOCH = None    # 웜스타트 분기 커리큘럼 — None=비활성(기본,
-                                         # scen_gates=시나리오별 n개로 바로 학습). 정수
-                                         # T를 주면 epoch<T 동안 scen_gates가 방향별
-                                         # 공유 게이트 2개(충전 3개 시나리오가 1개,
-                                         # 방전 3개가 다른 1개를 공유)로 학습되다가
-                                         # epoch==T에 시나리오별 n개로 분기함.
 ACTIVE_LAMBDA_L0_OVERRIDE = 0.000237    # L0 페널티 가중치 고정값. None=yaml/auto 계산
 ACTIVE_SOC_REF_TO_REGRESSION = False    # True면 cap_head(회귀) 입력에 q_ref(참조용량,
                                          # q_frac 분모로 쓰인 z-scored 값) 스칼라 1칸을
@@ -92,53 +83,25 @@ ACTIVE_AXIS_CONFIG: dict = {
                                  # n1·n_samples(존 개념)는 안 씀. 6 = 옛 nf와 같은 개수
     "ref_lag": 1,                # SOC 레퍼런스로 쓸 과거 사이클 수(0=현재 사이클 자신)
     "noise_amp": 0.03,          # 레퍼런스 SOC 노이즈 진폭
-    "noise_mode": "ou",         # 노이즈 모델: ou(평균회귀 랜덤워크) | sine(사인파)
-    "noise_period_cycles": 200.0,  # noise_mode="sine"일 때의 주기(사이클 수)
-    "min_pts": 5,                # 세그먼트 최소 포인트 수(미만이면 병합/제외)
+    "noise_mode": "ou",         # 노이즈 모델: ou(평균회귀 랜덤워크)만
+    "noise_period_cycles": 200.0,  # OU 평균회귀 특성시간(사이클 수)
+    "min_pts": 5,                # 세그먼트 최소 포인트 수(미만이면 제외)
     "calibration_period": 100,  # 센서 재보정 주기(사이클). None=재보정 없음
     "offset_amp": 0.005,        # 센서 오프셋 노이즈 진폭
-    "tile_scope": "full",       # 세그먼트 타일링 범위: full(전체 구간에 고르게, 2026-12-04 기본) |
-                                 # zone(존 3개 안에서만 — n1·n_samples 필요, 시나리오 레거시)
-    "assign": "none",           # 시나리오 라벨링: none(라벨 없음, 방향만 2개 — 2026-12-04 기본) |
-                                 # position_bin(6시나리오, 레거시) | mid_nmid(4시나리오)
+    "tile_scope": "full",       # 세그먼트 배치: full(사이클 전체에 고르게)만 — 데이터 폴더 태그(_tilefull)에 들어감
+    "assign": "none",           # 시나리오 라벨: none(방향만 2개)만 — 데이터 폴더 태그(_noscen)에 들어감
+                                 # (존 배치·시나리오 라벨 등 옛 설정은 R7에서 세그멘터가 거부, 태그만 path_tag가 만듦)
 }
 
 
 def _qfref_axis_tag(axis_cfg: dict) -> str:
-    """ACTIVE_AXIS_CONFIG → Step 4가 실제 쓰는 디렉터리 태그. 4_hi_analysis/logics.py의
-    _qfw_tag/_qfref_tag와 정확히 같은 공식(그 두 함수를 import하면 pandas/scipy 등
-    무거운 의존성이 모든 스텝이 읽는 이 파일에 묶이므로, 공식만 재구성 — n2/calib/
-    offset 조각은 common/scenario/q_frac_ref.py의 공유 헬퍼를 그대로 재사용해 거기서는
-    중복이 없게 함). logics.py 쪽 공식이 바뀌면 이 함수도 같이 고쳐야 함."""
-    n1 = int(round(axis_cfg.get("n1", 0.4) * 100))
-    n2_frag = n2_path_tag(axis_cfg)
-    ns = int(axis_cfg.get("n_samples", 4))
-    min_pts = int(axis_cfg.get("min_pts", 10))
-    minpts_sfx = f"_minpts{min_pts}" if min_pts != 10 else ""
-    assign = axis_cfg.get("assign", "position_bin")
-    assign_sfx = {"position_bin": "", "none": "_noscen", "mid_nmid": "_midnmid"}.get(assign, f"_{assign}")
-    tile_scope = axis_cfg.get("tile_scope")
-    tile_scope_sfx = f"_tile{tile_scope}" if tile_scope is not None else ""
-    rand_sfx = (f"_random-L{int(axis_cfg.get('seg_len_pts', 20))}"
-                if axis_cfg.get("random_segment", False) else "")
-    base = f"n1-{n1}%_{n2_frag}_N-{ns}{rand_sfx}{minpts_sfx}{assign_sfx}{tile_scope_sfx}"
-    if axis_cfg.get("n_seg") is not None:   # 2026-12-04 full 배치 + 방향당 n_seg개(n1·N 없음)
-        from common.scenario.q_frac_wide import full_cover_n_seg   # 실제 개수 max(n_seg, ceil(1/n2))
-        base = f"{n2_frag}_K-{full_cover_n_seg(axis_cfg['n_seg'], axis_cfg['n2'])}{rand_sfx}{minpts_sfx}{assign_sfx}{tile_scope_sfx}"
-    lag = int(axis_cfg.get("ref_lag", 0))
-    noise_pct = int(round(axis_cfg.get("noise_amp", 0.03) * 100))
-    mode = str(axis_cfg.get("noise_mode", "ou"))
-    period = int(round(axis_cfg.get("noise_period_cycles", 200.0)))
-    return (f"{base}_lag-{lag}_noise-{noise_pct}%_{mode}-{period}"
-            f"{calib_path_tag(axis_cfg)}{offset_path_tag(axis_cfg)}")
+    """ACTIVE_AXIS_CONFIG → Step 4 데이터 폴더 태그(common/scenario/path_tag.axis_path_tag)."""
+    return axis_path_tag(axis_cfg)
 
 
 # ACTIVE_DATA_DIR/ACTIVE_SEG_DATA_DIR — Step 4가 ACTIVE_AXIS_CONFIG로 실제 추출한 데이터
 # 경로. 하드코딩 문자열이 아니라 위 ACTIVE_AXIS_CONFIG 자체에서 계산 — 축을 바꿀 때마다
-# 손으로 태그를 다시 조립할 필요 없음(ACTIVE_AXIS_CONFIG가 캐노니컬 조합이면 자동으로
-# FIXED_CANONICAL_DATA_DIR/FIXED_CANONICAL_SEG_DATA_DIR과 동일한 경로가 나옴).
-# Step 5~6(train/test) 전부 이 값을 공통으로 읽어서 같은
-# 데이터를 보도록 맞춰져 있음(2026-10-10).
+# 손으로 태그를 다시 조립할 필요 없음. Step 5~6(train/test) 전부 이 값을 읽는다.
 _ACTIVE_AXIS_DIR = DATA_4_HI_ROOT / "q_frac_ref" / _qfref_axis_tag(ACTIVE_AXIS_CONFIG)
 ACTIVE_DATA_DIR = str(_ACTIVE_AXIS_DIR / "cycle").replace("\\", "/")
 ACTIVE_SEG_DATA_DIR = str(_ACTIVE_AXIS_DIR / "seg").replace("\\", "/")
@@ -159,18 +122,6 @@ ACTIVE_SPLIT_SEED = None                # 셀 train/val/test 분할 시드. None
 FIXED_SEG_AXIS = "q_frac_ref"           # 세그멘테이션 축 종류(다른 축을 쓰려면
                                          # 이 상수 자체를 변경해야 함 — axis_config만
                                          # 바꿔서는 축 종류를 못 바꿈)
-
-# ── ACTIVE_AXIS_CONFIG의 캐노니컬 조합(assign=position_bin, tile_scope=zone)으로
-# Step 4가 실제 추출한 데이터의 저장 경로. ACTIVE_AXIS_CONFIG를 이 조합에서 벗어나게
-# 바꾸면(예: tile_scope="full") Step 4는 다른 디렉터리(_qfref_tag가 자동으로 접미사를
-# 붙임)에 저장하므로, 이 상수를 손으로 고치는 대신 위 ACTIVE_DATA_DIR/
-# ACTIVE_SEG_DATA_DIR에 그 새 디렉터리를 지정할 것 — Step 5~6가 전부 그걸 읽는다.
-_CANONICAL_AXIS_DIR = (
-    DATA_4_HI_ROOT / "q_frac_ref"
-    / "n1-35%_n2-20%_N-2_minpts5_lag-1_noise-3%_ou-200_calib-100_offA-5mA"
-)
-FIXED_CANONICAL_DATA_DIR = str(_CANONICAL_AXIS_DIR / "cycle").replace("\\", "/")
-FIXED_CANONICAL_SEG_DATA_DIR = str(_CANONICAL_AXIS_DIR / "seg").replace("\\", "/")
 
 # ── Step 5(SCR Phase 1 학습) ─────────────────────────────────────────────
 FIXED_TRAIN_CYCLE_FRAC = None           # 학습에 쓸 사이클 비율(0~1). None=1.0(전체)
@@ -210,12 +161,12 @@ FIXED_STEP4_DIAG_MAXDEV_THRESH = {"discharge": 0.40, "charge": 0.25}  # 최대�
 # Step 5~6(train.py/test.py) 공통 모델/학습 설정
 # ═══════════════════════════════════════════════════════════════════════════
 # scenario.axis/axis_config·data.data_dir/seg_data_dir은 위 FIXED_SEG_AXIS/
-# ACTIVE_AXIS_CONFIG/FIXED_CANONICAL_DATA_DIR/SEG_DATA_DIR을 그대로 참조한다
+# ACTIVE_AXIS_CONFIG/ACTIVE_DATA_DIR/ACTIVE_SEG_DATA_DIR을 그대로 참조한다
 # (값이 여러 곳에 중복되지 않도록).
 P1_MODEL_CONFIG: dict = {
     "data": {
-        "data_dir": FIXED_CANONICAL_DATA_DIR,
-        "seg_data_dir": FIXED_CANONICAL_SEG_DATA_DIR,
+        "data_dir": ACTIVE_DATA_DIR,
+        "seg_data_dir": ACTIVE_SEG_DATA_DIR,
         "is_cross_dataset_evaluate": False,
         "train_ratio": 0.6,
         "val_ratio": 0.2,

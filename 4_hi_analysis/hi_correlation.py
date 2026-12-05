@@ -18,7 +18,7 @@ main()이 logics.py 함수를 호출하는 순서(아래 번호는 main() 본문
   2) _print_run_config          — 실행 조건(축·파라미터·경로) 요약 출력
   3) load_cache                 — 캐시 경로 계산 + 캐시 hit면 즉시 로드
   4) extract_all_datasets       — (캐시 miss일 때만) 데이터셋별 전체 셀 HI 추출(병렬)
-  5) save_extraction_results    — (〃) 셀 단위 pkl/샘플 CSV/ScenarioSpec/coverage 저장
+  5) save_extraction_results    — (〃) 셀 단위 pkl/샘플 CSV/ScenarioSpec 저장
   6) build_flat_correlation_df  — (〃) 상관분석용 wide df로 재구성 + 캐시 저장
   7) compute_correlations       — HI별 Spearman ρ(HI, capacity_Ah) 계산
   8) compute_extraction_stats   — 데이터셋별 셀/사이클/세그먼트 수 기초 통계
@@ -85,7 +85,7 @@ import plot as PLOT
 
 # ── tools/ 스크립트 하위호환 재수출 (2026-09-29 분리 전과 동일하게 `from
 # hi_correlation import X`가 계속 동작해야 함 — profile_hi_timing.py/
-# seg_corr_analysis.py/seg_diagnose.py가 이 이름들을 참조) ────────────────────
+# seg_corr_analysis.py가 이 이름들을 참조) ────────────────────────────────────
 from constants import (  # noqa: F401
     STEP_DIR, MIT_DIR, HUST_DIR, TJU_DIR, CALCE_DIR, CACHE_PATH, HI_ROOT,
     DATASET_GROUPS, STAT_KEYS, DIFF_KEYS, LFP_KEYS, MORPH_KEYS,
@@ -93,7 +93,7 @@ from constants import (  # noqa: F401
 )
 from logics import (  # noqa: F401
     _ds_dir, _build_hi_groups, _add_phase, _strip_seg_suffix,
-    _qfw_tag, _qfref_tag, extract_dataset_cells, compute_correlations,
+    extract_dataset_cells, compute_correlations,
     _extract_one_cell,
 )
 from tools.hi_compute import (  # noqa: F401
@@ -133,11 +133,11 @@ def main():
 
     if df is None:
         # 4) extract_all_datasets — 데이터셋별 전체 셀 HI 추출(병렬)
-        seg_per_ds, cyc_per_ds, cov_per_ds = L.extract_all_datasets(
+        seg_per_ds, cyc_per_ds = L.extract_all_datasets(
             dataset_group, n_workers=workers, axis=_axis, axis_cfg=_axis_cfg)
 
-        # 5) save_extraction_results — 셀 단위 pkl/샘플 CSV/ScenarioSpec/coverage 저장
-        L.save_extraction_results(seg_per_ds, cyc_per_ds, cov_per_ds,
+        # 5) save_extraction_results — 셀 단위 pkl/샘플 CSV/ScenarioSpec 저장
+        L.save_extraction_results(seg_per_ds, cyc_per_ds,
                                    _axis, _axis_cfg, axis_dir, dataset_group)
 
         # 6) build_flat_correlation_df — 상관분석용 wide df로 재구성 + 캐시 저장

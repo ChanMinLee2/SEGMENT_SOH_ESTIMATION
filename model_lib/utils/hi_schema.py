@@ -163,8 +163,3 @@ def get_native_hi_cols() -> list[str]:
 
 N_HI: int = len(get_hi_cols_for_seg("dis_hi"))  # == 66 기본, EXCLUDE_STAT_LEAK=1->64, +EXCLUDE_DQDV_LEAK=1->63
 
-
-def spec_from_qfrac():
-    """Default qfrac ScenarioSpec (backward-compat, avoids hardcoding N_SEGS/N_LEVELS)."""
-    from common.scenario.qfrac import QFracSegmenter
-    return QFracSegmenter().get_spec()

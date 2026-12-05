@@ -24,12 +24,13 @@ import torch
 from torch.utils.data import Dataset
 
 from utils.hi_schema import (
-    get_hi_cols_for_seg, get_hi_cost_vector, get_native_hi_cols, N_HI, spec_from_qfrac,
+    get_hi_cols_for_seg, get_hi_cost_vector, get_native_hi_cols, N_HI,
     RAW_N, RAW_CH,
 )
+from common.scenario import noscen_spec
 from common.scenario.base import ScenarioSpec
 
-_DEFAULT_SPEC: ScenarioSpec = spec_from_qfrac()
+_DEFAULT_SPEC: ScenarioSpec = noscen_spec()   # spec을 안 넘긴 호출용(방향 2개)
 
 
 # ---------------------------------------------------------------------------
@@ -194,11 +195,9 @@ def load_dataset_native_seg(
                     + _hi_cols)
             # 원시 곡선 컬럼(raw_v/raw_i/raw_t)이 있으면 함께 보존 (CNN 입력용)
             raw_cols = [c for c in ("raw_v", "raw_i", "raw_t") if c in df.columns]
-            # q_frac_lo: 모든 시나리오 축(q_frac_wide/qfrac/rcs/test_rs/full_cycle)이 공통으로
-            # 채우는 세그먼트 시작 위치 메타 -- 같은 scen_idx 안에 n_samples>1개 세그먼트가
-            # 있을 때(예: q_frac_wide n_samples=2) 이 값으로 시간순 정렬해 세그먼트별 궤적
-            # 플랏(capacity_curve_*.png)에서 n_samples를 뭉개지 않고 개별 라인으로 그릴 수
-            # 있게 한다(2026-09-18, scr_evaluator.py._plot_capacity_curves).
+            # q_frac_lo: 세그먼트 시작 위치 메타 -- 같은 scen_idx(방향) 안에 세그먼트가 여러 개라
+            # 이 값으로 시간순 정렬해 세그먼트별 궤적 플랏(capacity_curve_*.png)에서 위치별로
+            # 개별 라인을 그린다(2026-09-18, scr_evaluator.py._plot_capacity_curves).
             # q_ref: ACTIVE_SOC_REF_TO_REGRESSION 실험용(2026-10-20) — q_frac의 분모로
             # 쓰인 참조용량 절대값(Ah, q_frac_ref 축이면 노이즈/재보정 반영). 없는(구) pkl은
             # 아래 SegmentDataset에서 0.0 폴백.

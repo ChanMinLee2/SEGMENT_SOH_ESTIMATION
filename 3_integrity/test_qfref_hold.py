@@ -19,9 +19,10 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from common.scenario.q_frac_ref import QFracRefSegmenter, calib_path_tag  # noqa: E402
+from common.scenario.path_tag import calib_path_tag  # noqa: E402
+from common.scenario.q_frac_ref import QFracRefSegmenter  # noqa: E402
 
-PROD = dict(n1=0.35, n2=0.20, n_samples=2, min_pts=5, ref_lag=1, noise_amp=0.03,
+PROD = dict(n2=0.20, n_seg=6, min_pts=5, ref_lag=1, noise_amp=0.03,
             noise_mode="ou", noise_period_cycles=200.0, calibration_period=100, offset_amp=0.005)
 
 

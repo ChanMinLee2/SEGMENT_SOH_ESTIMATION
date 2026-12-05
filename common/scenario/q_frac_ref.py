@@ -1,457 +1,189 @@
 """
-common/scenario/q_frac_ref.py — 축: q_frac_wide와 존/라우팅/spec 전부 동일, 분모(q_tot)만
-"과거 레퍼런스 + 노이즈" 기반으로 바꾼 서브클래스.
+common/scenario/q_frac_ref.py — 세그멘터: 방향마다 길이 n2 세그먼트를 사이클 전체에 고르게 놓고,
+q_frac의 분모를 "과거 사이클의 전하량 + 노이즈"로 쓴다.
 
-배경: docs/SOC.md §6 Phase 3(구현 방식 결정, 방식 A 채택) / Phase 4(q_ref·노이즈 설계).
-q_frac_wide는 세그먼트 경계를 그 세션(사이클) 자신의 전류적산 최종값(q[-1])으로 나눈다 —
-이는 "완주해야 q_tot을 안다"는 세션-완료 요구를 갖는다(§6 Phase 0 재프레이밍). q_frac_ref는
-q_frac_wide._extract의 `q_tot = q[-1]` 부분(이제 `_normalizer` 훅으로 분리됨,
-q_frac_wide.py 참고)만 오버라이드해 과거 사이클의 값(+노이즈)을 대신 쓴다 — 나머지 로직
-(존 정의, 라우팅, random_segment 모드 등)은 부모 그대로 재사용한다.
+배치(2026-12-04 noscen, R7에서 이 방식만 남김)
+  방향(충전/방전)마다 시작점 linspace(0, 1-n2, k)에 길이 n2 세그먼트 k개, k = max(n_seg, ceil(1/n2))
+  (path_tag.full_cover_n_seg — 사이클 100% 커버). 세그먼트 i는 q가 [s·q_ref, (s+n2)·q_ref)인 점들이다
+  (상한 미포함). 점이 min_pts보다 적으면 버린다. 라벨은 방향뿐이라 시나리오가 2개(chg, dis)다.
+  meta["slot"](0..k-1)은 방향 안 위치 순번으로, 형태 HI의 BOL 기준 곡선을 같은 슬롯끼리 잡는 데 쓴다.
 
-초기 구현은 lag=0 (2026-08-05 결정, docs/SOC.md §6 Phase 4 참고): `q_ref(t) =
-q_cum_ref(t) + noise`, `q_cum_ref(t)`는 그 세그먼트가 포함된 사이클 자신의 전류적산값 —
-q_frac_wide의 q_tot과 본질적으로 같고 라벨 누수에 가깝다는 §4.1.1의 함정을 **인지한 채로**
-채택한 스캐폴딩 단계다. `ref_lag`를 1 이상으로 올리면 §4.1.1이 권장하는 "진짜 과거 시점
-실측값 + 얇은 측정오차" 형태로 자연스럽게 전환된다 — lag 스윕(§4.1.2/§6 Phase 5)의
-한쪽 끝점이 바로 이 lag=0(=q_frac_wide와 동등)이다.
+  2026-12-05(R7): 시나리오 시절의 분기를 지웠다 — 존 3개(hi/mid/lo, n1·n_samples) 배치, 존 라벨
+  (assign="position_bin"·"mid_nmid"), 랜덤 창(random_segment), n2 범위 모드(n2_start/n2_end),
+  사인파 노이즈(noise_mode="sine"), 그리고 부모 클래스 q_frac_wide.py. 옛 설정을 주면 오류를 낸다.
+  옛 데이터 폴더 이름은 path_tag.axis_path_tag가 계속 만든다.
 
-lag 정의(§6 Phase 2-(b) 미해결 이슈에 대한 이번 구현의 선택): 원본 사이클 번호가 아니라
-**그 (셀, 방향)에서 실제로 처리된 사이클 순서** 기준이다 — 결측 사이클이 있어도 매 호출마다
-"몇 번째로 유효했던 사이클인가"만 센다. 사이클은 항상 오름차순으로 들어온다(§6 Phase 0).
+분모(q_ref) — docs/SOC.md §6
+  ref_lag=0이면 그 사이클 자신의 전하량(q[-1]), ref_lag≥1이면 그 (셀, 방향)에서 ref_lag개 앞 유효
+  사이클의 전하량을 쓴다(사이클 번호가 아니라 처리 순서 기준, 첫 ref_lag개는 자기 자신으로 폴백).
+  ref_hold_period=N이면 가용 순번 0, N, 2N, ...에서 재보정한 값으로 고정한다(N=1은 ref_lag=1과 같음).
+  여기에 노이즈를 곱한다: q_ref = q_ref_raw · (1 + noise).
 
-노이즈(§6 Phase 4 요구사항 5, 2026-08-05 개정): 화이트노이즈가 아니라 셀·방향별 고정
-바이어스 + 느린 드리프트. 드리프트는 두 가지 모드 지원(`noise_mode`):
-
-  - "ou"(**기본값**) — bounded random walk(Ornstein-Uhlenbeck 이산화, AR(1)).
-    실제 BMS 센서 드리프트처럼 불규칙하게 천천히 표류하고, 평균회귀(→0)로 무한정
-    발산하지 않는다. "왜 하필 고정 주기로 오르내리는가"라는 사인파의 물리적 근거
-    부족 문제를 해결한다 — 사용자 피드백(2026-08-05)으로 사인파에서 전환.
-  - "sine" — 이전 기본값. 결정론적 사인파, 재현·해석이 더 단순해 비교용으로 남겨둠.
-
-  두 모드 다 진폭 합이 [-noise_amp, +noise_amp]로 클리핑된다.
-  `crc32(cell_id, direction, ref_seed)` 결정론적 시드로 재현성 보장(멀티프로세싱 안전,
-  q_frac_wide.py `_rng_for`와 동일 관례) — OU는 추가로 그 시드의 RNG를 셀 내에서
-  사이클 순서대로(=§6 Phase 0 오름차순 보장) 순차 소비해 매 사이클 새 증분을 뽑는다.
-
-콜드스타트(§4.5): 그 (셀,방향)에서 아직 lag만큼 과거 이력이 쌓이지 않았으면(첫 lag개
-사이클) 그 사이클 자신의 q_this로 폴백한다 — lag=0일 때는 이 폴백이 매번 발동하는
-정상 동작이다.
-
-──────────────────────────────────────────────────────────────────────────────
-n2 범위 모드 (2026-09-03 추가)
-──────────────────────────────────────────────────────────────────────────────
-`n2_start`/`n2_end`를 같이 주면 세그먼트 길이가 고정 n2가 아니라 격자
-{n2_start, n2_start+n2_step, ..., n2_end}(기본 n2_step=0.1)에서 **매번 랜덤으로**
-뽑힌다. 배포 현실에서 관측 창 길이가 고정이라는 가정을 깨기 위한 축이다.
-
-핵심 조건은 **커버리지 100%** — 한 존의 모든 포인트가 적어도 하나의 세그먼트에
-반드시 들어가야 한다. 이를 위해 "랜덤 배치"가 아니라 **랜덤 길이 타일링**을 쓴다:
-
-  1) 존 시작에서 출발해 격자에서 길이 L을 뽑아 [s, s+L]을 놓고 s += L 을 반복한다
-     (조각 사이에 틈이 없다 = 이어붙이기).
-  2) s+L이 존 끝을 넘어서는 순간, 마지막 조각은 [zone_end-L, zone_end]로 놓고 끝낸다.
-     길이는 격자값 그대로 유지되고 끝점이 정확히 존 끝에 붙으므로, 앞 조각과 조금
-     겹칠 수는 있어도 **틈은 생기지 않는다**(겹침 < 틈, 커버리지가 조건이므로).
-  3) 마지막 조각만 상한 포함(q <= hi)으로 마스킹해 존 끝점 포인트도 빠지지 않게 한다.
-  4) 포인트 수가 min_pts 미만인 조각은 그냥 버리면 그 구간이 커버리지 구멍이 되므로,
-     **버리지 않고 이웃 조각에 병합**한다(마지막 조각이면 앞 조각에 병합). 이웃을
-     흡수한 조각은 meta["merged"]=True로 표시된다 — 길이는 대개 격자를 벗어나지만
-     0.1+0.1=0.2처럼 우연히 격자값과 같아질 수도 있으므로, "격자 위 조각만" 골라내려면
-     seg_len이 아니라 이 플래그를 봐야 한다.
-
-따라서 커버리지가 100% 미만이 되는 경우는 "존 전체 포인트 수 < min_pts"라 아무
-세그먼트도 만들 수 없는 사이클뿐이다(알고리즘 한계가 아니라 데이터 한계) —
-_4_data_hi/<axis_dir>/coverage_stats.txt 에 실측값이 남는다.
-
-랜덤은 (ref_seed 계열과 분리된) n2_seed + crc32(cell, cycle, direction, zone)로
-결정론적이라 멀티프로세싱/재실행에서 동일하게 재현된다. 이 모드에서 `n_samples`는
-쓰이지 않는다(존당 조각 수가 타일링 결과로 정해짐).
-
-사용 예:
-  --seg-axis q_frac_ref --axis-config '{"n1": 0.4, "n2_start": 0.1, "n2_end": 0.3}'
-
-──────────────────────────────────────────────────────────────────────────────
-레퍼런스 calibration (2026-09-03 추가, docs/260903_RESULTS.md §1)
-──────────────────────────────────────────────────────────────────────────────
-기존 노이즈 모델은 (셀,방향) 하나가 셀 수명 전체(수백~2000+ 사이클) 동안 **한 번도
-재보정되지 않는** BMS를 가정했다 — bias는 영원히 고정, OU drift는 평균회귀는 해도
-0으로 돌아가는 데 수백 사이클이 걸린다. `calibration_period`를 주면 그 (셀,방향)에서
-N사이클마다 드리프트가 리셋되는 "주기적으로 재보정하는 BMS"를 시뮬레이션한다.
-
-무엇을 리셋하는가(`calibration_mode`):
-  - "drift_only"(**기본값**) — OU 누적 상태만 0으로. bias(그 개체의 계통오차,
-    예: 쿨롱효율 추정 편향)는 유지 — 재보정은 "그동안 쌓인 표류를 터는" 행위이지
-    센서 자체의 고정 오차까지 없애주는 보장은 없다는 보수적 가정.
-  - "full" — bias까지 0으로. 실제 OCV 기반 재보정은 절대 기준점을 다시 잡으므로
-    계통오차까지 잡는 경우가 흔하다는 반대 근거도 있다 — **두 모드 다 정당화되므로
-    실험에서 반드시 둘 다 스윕해서 비교할 것**(어느 쪽을 정답으로 미리 못 박지 않음).
-
-주기는 `calibration_jitter`로 셀마다 살짝 흔들 수 있다(전체 셀이 똑같은 사이클에
-동시 재보정되는 비현실성 완화) — (셀,방향)마다 결정론적으로 한 번 뽑은 고정 오프셋을
-쓴다(재보정마다 다시 뽑지 않음 — "이 개체는 대략 T±jitter 주기로 재보정된다"는
-단순화된 모델링 선택).
-
-**sine 모드에는 적용 안 됨**: sine 드리프트는 애초에 상태가 없는(cycle의 순수
-결정론적 함수) 모델이라 "리셋할 누적 상태"가 없다 — `calibration_period`를 줘도
-noise_mode="sine"이면 조용히 no-op이다(에러 아님, 문서화만 해둠).
-
-**권장 초기값**: `calibration_period=100`. 근거 — (1) OU 평균회귀 특성시간
-`noise_period_cycles`의 기본값이 200이므로, 100은 그 절반이라 "자연 회귀보다 재보정이
-먼저 개입"하는 조건을 만든다(그래야 두 메커니즘이 뚜렷이 구분되는 효과를 낸다).
-(2) 실측 셀 수명이 MIT 530~2236, HUST 1143~2678사이클이므로, 100주기면 셀 하나당
-5~27회 재보정이 일어나 궤적 그림(V1-b)에서 톱니 패턴이 여러 번 반복돼 통계적으로
-안정된 판단이 가능하다. (3) 스윕은 `{None, 200, 100, 50, 25}`로 시작할 것 — 200은
-noise_period_cycles와 같아 "재보정이 자연 회귀와 거의 같은 속도" 경계 조건, 25는
-재보정이 지배적인 극단.
-
-**주의**: `docs/260903_RESULTS.md`의 자체 실측(§4)에서 노이즈 진폭을 1%→10%로
-올려도 `q_abs`류 HI의 오차가 4.48%→4.98%로 거의 안 변했다(주 오차원은 세그먼트
-이산화, 레퍼런스 노이즈가 아니었음) — 이는 calibration으로 노이즈 "진폭"을 줄여도
-성능이 크게 안 움직일 수 있다는 뜻이다. 다만 calibration이 바꾸는 건 진폭이 아니라
-**시간축 상관구조**(오래 표류한 값 vs 방금 재보정된 값)이므로, 이 논리가 그대로
-적용되지는 않는다 — 실험으로 확인해야 하는 이유가 이것이다(V1-d).
-
-──────────────────────────────────────────────────────────────────────────────
-센서 offset 오차 (2026-09-04 추가)
-──────────────────────────────────────────────────────────────────────────────
-기존 `noise_amp`(bias+drift)는 전류 크기와 무관하게 **참값에 곱해지는** 오차만
-표현한다 — 실제 전류센서의 두 오차원(Movassagh et al. 2021, Energies 14, 4074,
-"A Critical Look at Coulomb Counting Approach for State of Charge Estimation in
-Batteries") 중 gain 오차(비례오차)에만 대응한다. 상수 gain 오차는 어떤 길이로
-적분해도 결과에 같은 %가 곱해질 뿐이라 이 곱셈 모델과 수학적으로 동치이고,
-따로 모델링할 이유가 없다.
-
-두 번째 오차원인 **offset 오차**(전류 크기와 무관하게 항상 더해지는 고정 오차,
-센서의 영점 오차)는 성격이 다르다 — 이걸 원본 전류에 얹어 적분하면
-`q_sim = q_true + offset_err × T_cycle`이 되어, **사이클 처리시간(T_cycle)에
-비례하는 절대오차**가 생긴다. 곱셈형 노이즈로는 표현 불가능한 항이라
-`offset_amp`(A 단위, 기본 0.0=비활성·하위호환)로 별도 추가했다:
-
-  `offset_frac = offset_err_A × T_cycle_s / 3600 / q_ref_raw`
-
-`offset_err_A`는 (cell, direction)별로 `uniform(-offset_amp, +offset_amp)`에서
-한 번 뽑혀 고정된다(bias와 동일 관례). `T_cycle_s`는 그 세션(그 방향 전체)의
-`dt.sum()` — 원본 전류 배열 `i` 전체를 다시 적분할 필요 없이 소요시간 스칼라
-하나만 있으면 계산된다. `offset_frac`은 기존 `noise_amp` 클리핑과 별개로
-`±noise_amp`로 한 번 더 클리핑한 뒤 `bias+drift` 클리핑 결과에 더해진다 —
-두 오차원의 물리적 상한을 섞지 않기 위함이며, 짧은/저처리량 사이클에서
-`offset_frac`이 `noise_amp`를 넘어서는 것 자체가 "짧은 세션일수록 offset이
-상대적으로 커진다"는 원하는 효과다.
-
-`calibration_mode="full"`은 bias와 함께 `offset_err_A`도 0으로 리셋한다(둘 다
-"센서 계통오차 상태"로 취급 — drift_only는 둘 다 유지).
-
-Movassagh et al.(Table II)은 예시로 1.5Ah 셀에 10mA offset을 가정했다 — 이
-데이터셋 셀 용량(대략 1Ah 안팎)에 맞춰 실험 시 5~10mA대에서 시작하는 것을
-권장하나, 기본값은 0(비활성)이므로 명시적으로 켜야 한다.
+노이즈(noise_amp, OU)
+  (셀, 방향)별 고정 바이어스(±noise_amp/2) + Ornstein-Uhlenbeck 드리프트(정상 표준편차 noise_amp/4,
+  평균회귀 시간 noise_period_cycles), 합을 ±noise_amp로 클립한다. 시드는 crc32(ref_seed, 셀, 방향)라
+  멀티프로세싱·재실행에서 같다. calibration_period=N이면 (셀, 방향)마다 N사이클마다 드리프트를 0으로
+  되돌리고(calibration_mode="full"이면 바이어스·offset도), calibration_jitter로 주기를 셀마다 흔든다.
+  offset_amp>0이면 센서 영점오차 항 offset_err·T_cycle/3600/q_ref_raw(±noise_amp 클립)를 더한다
+  (Movassagh et al. 2021, Energies 14, 4074).
 """
 
 from __future__ import annotations
 
 import zlib
+from typing import Iterator
 
 import numpy as np
 
-from .base import ScenarioSpec
-from .q_frac_wide import QFracWideSegmenter
+from .base import ScenarioSpec, SegmentRecord, Segmenter
+from .path_tag import full_cover_n_seg
 
-_VALID_NOISE_MODES = ("ou", "sine")
 _VALID_CALIB_MODES = ("drift_only", "full")
-_N2_GRID_TOL = 1e-6
+_SCENARIO_NAMES = ["chg", "dis"]
+_ROUTING = [[0], [1]]   # routing[dir_idx][0] — dir_idx 0=충전, 1=방전
 
 
-def calib_path_tag(params: dict) -> str:
-    """calibration 관련 파라미터 → 경로 태그 조각 (예: "" | "_calib-100" | "_calib-100_full_j10").
-
-    n2_path_tag와 동일한 이유로 존재한다 — hi_correlation._qfref_tag / train_scr /
-    train_classifier / visualize_results 네 곳이 q_frac_ref 경로 태그를 각자 조립하므로,
-    calibration 파라미터가 다르면 반드시 다른 경로에 저장되도록 이 함수 하나로 규칙을
-    모았다(§4.6 confound 방지 — 복붙 규칙을 한 곳이라도 빠뜨리면 재보정 있는/없는 데이터가
-    같은 캐시를 조용히 공유해버림). calibration_period 미설정(기본)이면 빈 문자열을
-    돌려줘 기존 경로와 100% 동일하게 유지한다(하위 호환).
-    """
-    # 2026-11-18: 기준 용량 고정(ref_hold_period) 조각도 여기서 붙인다 — 경로 태그를 조립하는
-    # 네 곳(logics/parameters/seg_diagnose/visualize_results)이 모두 이 함수를 이미 호출하므로,
-    # 별도 헬퍼를 만들면 네 곳을 다 고쳐야 하지만 여기 붙이면 자동으로 반영된다.
-    # ref_hold_period 미설정이면 빈 조각이라 기존 경로와 100% 동일(하위 호환).
-    hold = params.get("ref_hold_period")
-    hold_sfx = f"_hold-{int(hold)}" if hold else ""
-    period = params.get("calibration_period")
-    if not period:
-        return hold_sfx
-    mode = str(params.get("calibration_mode", "drift_only"))
-    jitter = int(params.get("calibration_jitter", 0) or 0)
-    mode_sfx = "" if mode == "drift_only" else f"_{mode}"
-    jitter_sfx = f"_j{jitter}" if jitter else ""
-    return f"_calib-{int(period)}{mode_sfx}{jitter_sfx}{hold_sfx}"
-
-
-def n2_path_tag(params: dict) -> str:
-    """n2 관련 파라미터 → 데이터 경로 태그 조각 (예: "n2-20%" | "n2-10~30%s10").
-
-    hi_correlation._qfw_tag / train_scr / train_classifier / visualize_results 네 곳이
-    각자 n2 태그를 만들던 걸 이 함수 하나로 모았다 — n2 범위 모드가 켜졌을 때
-    **반드시 다른 경로에 저장**되게 하려면 네 곳이 동시에 같은 규칙을 써야 하고,
-    복붙 규칙을 하나 빠뜨리면 고정 n2 캐시를 조용히 재사용해버리기 때문(§4.6 confound).
-    범위 파라미터가 없으면 기존 문자열과 100% 동일한 값을 돌려준다(하위 호환).
-    """
-    n2_start = params.get("n2_start")
-    n2_end = params.get("n2_end")
-    if n2_start is None or n2_end is None:
-        return f"n2-{int(round(params.get('n2', 0.2) * 100))}%"
-    step = int(round(float(params.get("n2_step", 0.1)) * 100))
-    return (f"n2-{int(round(float(n2_start) * 100))}~{int(round(float(n2_end) * 100))}%"
-            f"s{step}")
-
-
-def offset_path_tag(params: dict) -> str:
-    """offset_amp(mA 단위로 반올림 표기) → 경로 태그 조각 (예: "" | "_offA-10mA").
-
-    calib_path_tag/n2_path_tag와 같은 이유(§4.6 confound 방지)로 존재 — offset_amp가
-    다르면 다른 노이즈 시퀀스이므로 반드시 다른 경로에 저장돼야 한다. 0(기본, 비활성)
-    이면 빈 문자열을 돌려줘 기존 경로와 100% 동일하게 유지한다(하위 호환).
-    """
-    amp = float(params.get("offset_amp", 0.0) or 0.0)
-    if amp <= 0:
-        return ""
-    return f"_offA-{amp * 1000:g}mA"
-
-
-class QFracRefSegmenter(QFracWideSegmenter):
-    """q_frac_wide + 과거 레퍼런스 기반 분모(q_tot) — 존/라우팅/spec은 부모와 동일."""
+class QFracRefSegmenter(Segmenter):
+    """방향별 full 배치(n_seg) + 과거 레퍼런스·노이즈 분모."""
 
     name = "q_frac_ref"
 
     def __init__(
         self,
-        ref_lag: int = 0,                 # 0=q_frac_wide와 동등(스캐폴딩 초기값), >=1=진짜 과거 레퍼런스
-        noise_amp: float = 0.03,          # 레퍼런스에 얹는 노이즈 최대 진폭 (분수, 0.03=±3%)
-        noise_mode: str = "ou",           # "ou"(기본, bounded random walk) | "sine"(구버전, 결정론적)
-        noise_period_cycles: float = 200.0,  # ou: 평균회귀 특성시간(사이클) | sine: 파장(사이클)
-        ref_seed: int = 20260805,         # 노이즈 재현성 시드 (연-월-일, 다른 축 시드와 충돌 방지)
-        # ── n2 범위 모드 (2026-09-03, 모듈 docstring 참고) ──────────────────
-        n2_start: float | None = None,    # 세그먼트 길이 격자 하한 (None이면 고정 n2 모드)
-        n2_end: float | None = None,      # 세그먼트 길이 격자 상한 (None이면 고정 n2 모드)
-        n2_step: float = 0.1,             # 격자 간격 (기본 0.1 = 요구사항)
-        n2_seed: int = 20260903,          # 길이 추첨 재현성 시드 (ref_seed와 분리)
-        # ── 레퍼런스 calibration (2026-09-03, 모듈 docstring 참고) ───────────
-        calibration_period: int | None = None,  # N사이클마다 재보정. None=재보정 없음(기존 동작)
-        calibration_mode: str = "drift_only",   # "drift_only"(OU만 리셋) | "full"(bias까지 리셋)
-        calibration_jitter: int = 0,            # 재보정 주기를 ±jitter 사이클 흔듦 (0=정확히 주기대로)
-        # ── 센서 offset 오차 (2026-09-04, 모듈 docstring 참고) ──────────────
-        offset_amp: float = 0.0,          # 센서 영점오차 최대진폭 (A 단위). 0=비활성(하위호환)
-        # ── 기준 용량 고정 (2026-11-18, 리비전 대비 민감도 분석) ─────────────
-        # N을 주면 기준 용량을 "마지막 용량 재보정 시점"의 그 방향 전체 전하량으로 고정한다.
-        # 재보정은 가용 사이클 순번 0, N, 2N, ...에서 일어나고, 순번 i(>=1) 사이클은
-        # 순번 ((i-1)//N)*N 사이클의 전하량을 쓴다. N=1이면 ref_lag=1과 정확히 같다.
-        # 노이즈(bias/drift/offset)는 기존과 같이 이 고정값 위에 얹는다. calibration_period
-        # (노이즈 드리프트 리셋)와는 별개 축이다. None=비활성(기존 동작 100% 보존).
-        ref_hold_period: int | None = None,
-        **kwargs,
+        n2: float = 0.2,                  # 세그먼트 길이(사이클 전하량 대비 비율)
+        n_seg: int | None = None,         # 방향당 최소 세그먼트 수(실제 k = max(n_seg, ceil(1/n2))) — 필수
+        min_pts: int = 10,                # 세그먼트 최소 점 수(미만이면 버림)
+        ref_lag: int = 0,                 # 0=그 사이클 자신, >=1=ref_lag개 앞 사이클
+        noise_amp: float = 0.03,          # 노이즈 최대 진폭(분수, 0.03=±3%)
+        noise_mode: str = "ou",           # "ou"만(옛 "sine"은 R7에서 제거)
+        noise_period_cycles: float = 200.0,  # OU 평균회귀 특성시간(사이클)
+        ref_seed: int = 20260805,         # 노이즈 시드
+        calibration_period: int | None = None,  # N사이클마다 드리프트 리셋. None=재보정 없음
+        calibration_mode: str = "drift_only",   # "drift_only"(드리프트만) | "full"(바이어스·offset까지)
+        calibration_jitter: int = 0,            # 재보정 주기를 (셀, 방향)마다 ±jitter 흔듦
+        offset_amp: float = 0.0,          # 센서 영점오차 최대진폭(A). 0=비활성
+        ref_hold_period: int | None = None,  # 기준 용량 고정 주기. None=비활성
+        tile_scope: str = "full",         # 경로 태그용 키 — "full"만 허용
+        assign: str = "none",             # 경로 태그용 키 — "none"만 허용
+        **legacy,
     ):
-        # 범위 모드면 부모의 `0 < n2 < n1` 검증을 통과시키기 위해 n2를 격자 하한으로
-        # 맞춰둔다 — 실제 조각 길이는 _segment_plan이 매번 다시 뽑으므로 self.n2는
-        # "격자 하한"이라는 의미만 갖는다(spec.params에도 그대로 기록됨).
-        self._n2_range = (n2_start is not None) and (n2_end is not None)
-        if self._n2_range:
-            kwargs["n2"] = float(n2_start)
-        elif (n2_start is None) != (n2_end is None):
-            raise ValueError(
-                "q_frac_ref: n2_start와 n2_end는 둘 다 주거나 둘 다 생략해야 합니다. "
-                f"현재 n2_start={n2_start}, n2_end={n2_end}"
-            )
-        super().__init__(**kwargs)
+        bad = []
+        if legacy:
+            bad.append(f"옛 축 키 {sorted(legacy)}")
+        if tile_scope != "full":
+            bad.append(f"tile_scope={tile_scope!r}(존 배치)")
+        if assign != "none":
+            bad.append(f"assign={assign!r}(시나리오 라벨)")
+        if noise_mode != "ou":
+            bad.append(f"noise_mode={noise_mode!r}")
+        if n_seg is None:
+            bad.append("n_seg 없음(존 배치)")
+        if bad:
+            raise ValueError("q_frac_ref: 레거시 축 설정은 R7에서 제거됨 — " + "; ".join(bad)
+                             + ". 지금 설정은 n_seg + tile_scope='full' + assign='none' + noise_mode='ou'.")
+        if int(n_seg) < 1:
+            raise ValueError(f"q_frac_ref: n_seg는 1 이상이어야 합니다. 현재 n_seg={n_seg}")
+        if not (0 < n2 < 1):
+            raise ValueError(f"q_frac_ref: 0 < n2 < 1 필요. 현재 n2={n2}")
         if ref_lag < 0:
             raise ValueError(f"q_frac_ref: ref_lag은 0 이상이어야 합니다. 현재 ref_lag={ref_lag}")
         if not (0.0 <= noise_amp <= 0.10):
-            raise ValueError(
-                f"q_frac_ref: noise_amp은 [0, 0.10](0~10%) 범위 권장. 현재 noise_amp={noise_amp}"
-            )
-        if noise_mode not in _VALID_NOISE_MODES:
-            raise ValueError(
-                f"q_frac_ref: noise_mode은 {_VALID_NOISE_MODES} 중 하나여야 합니다. "
-                f"현재 noise_mode={noise_mode!r}"
-            )
-        self.ref_lag = int(ref_lag)
-        self.noise_amp = float(noise_amp)
-        self.noise_mode = str(noise_mode)
-        self.noise_period_cycles = float(noise_period_cycles)
-        self.ref_seed = int(ref_seed)
-
-        # ── calibration 검증 ─────────────────────────────────────────────────
+            raise ValueError(f"q_frac_ref: noise_amp은 [0, 0.10](0~10%) 범위 권장. 현재 noise_amp={noise_amp}")
         if calibration_mode not in _VALID_CALIB_MODES:
-            raise ValueError(
-                f"q_frac_ref: calibration_mode은 {_VALID_CALIB_MODES} 중 하나여야 합니다. "
-                f"현재 calibration_mode={calibration_mode!r}"
-            )
+            raise ValueError(f"q_frac_ref: calibration_mode은 {_VALID_CALIB_MODES} 중 하나여야 합니다. "
+                             f"현재 calibration_mode={calibration_mode!r}")
         if calibration_period is not None and int(calibration_period) <= 0:
-            raise ValueError(
-                f"q_frac_ref: calibration_period은 None 또는 양의 정수여야 합니다. "
-                f"현재 calibration_period={calibration_period}"
-            )
+            raise ValueError(f"q_frac_ref: calibration_period은 None 또는 양의 정수여야 합니다. "
+                             f"현재 calibration_period={calibration_period}")
         if calibration_jitter < 0:
-            raise ValueError(
-                f"q_frac_ref: calibration_jitter는 0 이상이어야 합니다. "
-                f"현재 calibration_jitter={calibration_jitter}"
-            )
+            raise ValueError(f"q_frac_ref: calibration_jitter는 0 이상이어야 합니다. "
+                             f"현재 calibration_jitter={calibration_jitter}")
         if (calibration_period is not None and calibration_jitter > 0
                 and calibration_jitter >= calibration_period):
-            raise ValueError(
-                f"q_frac_ref: calibration_jitter는 calibration_period보다 작아야 합니다 "
-                f"(같거나 크면 유효 주기가 0 이하로 붕괴할 수 있음). 현재 "
-                f"calibration_period={calibration_period}, calibration_jitter={calibration_jitter}"
-            )
+            raise ValueError(f"q_frac_ref: calibration_jitter는 calibration_period보다 작아야 합니다. 현재 "
+                             f"calibration_period={calibration_period}, calibration_jitter={calibration_jitter}")
+        if offset_amp < 0:
+            raise ValueError(f"q_frac_ref: offset_amp은 0 이상이어야 합니다. 현재 offset_amp={offset_amp}")
+        if ref_hold_period is not None:
+            if int(ref_hold_period) <= 0:
+                raise ValueError(f"q_frac_ref: ref_hold_period은 None 또는 양의 정수여야 합니다. "
+                                 f"현재 ref_hold_period={ref_hold_period}")
+            if int(ref_lag) < 1:
+                raise ValueError("q_frac_ref: ref_hold_period는 ref_lag >= 1일 때만 쓸 수 있습니다 "
+                                 f"(현재 ref_lag={ref_lag}).")
+
+        self.n2 = n2
+        self.n_seg = int(n_seg)
+        self.min_pts = min_pts
+        self.ref_lag = int(ref_lag)
+        self.noise_amp = float(noise_amp)
+        self.noise_mode = "ou"
+        self.noise_period_cycles = float(noise_period_cycles)
+        self.ref_seed = int(ref_seed)
         self.calibration_period = int(calibration_period) if calibration_period is not None else None
         self.calibration_mode = str(calibration_mode)
         self.calibration_jitter = int(calibration_jitter)
-
-        if offset_amp < 0:
-            raise ValueError(f"q_frac_ref: offset_amp은 0 이상이어야 합니다. 현재 offset_amp={offset_amp}")
         self.offset_amp = float(offset_amp)
-
-        if ref_hold_period is not None:
-            if int(ref_hold_period) <= 0:
-                raise ValueError(
-                    f"q_frac_ref: ref_hold_period은 None 또는 양의 정수여야 합니다. "
-                    f"현재 ref_hold_period={ref_hold_period}"
-                )
-            if self.ref_lag < 1:
-                # lag=0은 "그 사이클 자신"을 쓰는 설정이라 과거 재보정 값을 고정한다는
-                # 의미와 충돌한다 — 조용히 무시하지 않고 막는다.
-                raise ValueError(
-                    "q_frac_ref: ref_hold_period는 ref_lag >= 1일 때만 쓸 수 있습니다 "
-                    f"(현재 ref_lag={self.ref_lag})."
-                )
         self.ref_hold_period = int(ref_hold_period) if ref_hold_period is not None else None
-        # (셀,방향) -> 고정 offset 오차(A). bias와 동일 관례로 첫 호출 시 확정.
+
+        # 시작점(방향 공통) — 사이클마다 같다.
+        k = full_cover_n_seg(self.n_seg, self.n2)
+        self._starts = [float(s) for s in np.linspace(0.0, 1.0 - self.n2, k)]
+
+        # (셀, 방향)별 상태. 세그멘터는 셀마다 워커 안에서 새로 만들어지므로 셀 간에 섞이지 않는다.
+        self._q_hist: dict[tuple[str, int], list[tuple[int, float]]] = {}   # [(cycle, q_this), ...]
+        self._bias: dict[tuple[str, int], float] = {}
         self._offset_err: dict[tuple[str, int], float] = {}
-        # (셀,방향) -> 마지막 재보정(또는 첫 관측) 사이클. 재보정 트리거 판정용.
-        self._last_calib: dict[tuple[str, int], int] = {}
-        # (셀,방향) -> 실제 적용 주기(jitter 반영, 한 번 뽑으면 그 키에서 고정).
-        self._calib_period_cache: dict[tuple[str, int], int] = {}
-        # 진단용 — (셀,방향)별 실제 재보정 발동 횟수.
-        self.n_calibrations: dict[tuple[str, int], int] = {}
-
-        # ── n2 범위 모드 검증 + 격자 생성 ────────────────────────────────────
-        self.n2_start = float(n2_start) if n2_start is not None else None
-        self.n2_end = float(n2_end) if n2_end is not None else None
-        self.n2_step = float(n2_step)
-        self.n2_seed = int(n2_seed)
-        self._n2_grid: np.ndarray | None = None
-        # 범위 모드 진단용 — 존 전체 포인트가 min_pts 미만이라 아무 세그먼트도 못 만든
-        # (셀,사이클,존) 횟수(커버리지 100% 미달의 유일한 원인)와 min_pts 병합 발생 수.
-        self.zone_too_small: dict[str, int] = {}
-        self.n_merged: dict[str, int] = {}
-        if self._n2_range:
-            if self.n2_step <= 0:
-                raise ValueError(f"q_frac_ref: n2_step은 0보다 커야 합니다. 현재 n2_step={self.n2_step}")
-            if not (0 < self.n2_start <= self.n2_end):
-                raise ValueError(
-                    f"q_frac_ref: 0 < n2_start <= n2_end 필요. "
-                    f"현재 n2_start={self.n2_start}, n2_end={self.n2_end}"
-                )
-            if self.n2_end >= self.n1:
-                # 존 폭이 곧 n1이므로 n2_end >= n1이면 존 안에 안 들어가는 길이가 생긴다.
-                raise ValueError(
-                    f"q_frac_ref: n2_end < n1 필요(존 폭=n1). "
-                    f"현재 n2_end={self.n2_end}, n1={self.n1}"
-                )
-            n_steps = (self.n2_end - self.n2_start) / self.n2_step
-            if abs(n_steps - round(n_steps)) > _N2_GRID_TOL * max(1.0, abs(n_steps)):
-                raise ValueError(
-                    f"q_frac_ref: (n2_end - n2_start)가 n2_step의 정수배여야 합니다. "
-                    f"현재 n2_start={self.n2_start}, n2_end={self.n2_end}, n2_step={self.n2_step} "
-                    f"→ {n_steps}스텝(정수 아님)"
-                )
-            k = int(round(n_steps))
-            # 부동소수점 오차 누적을 막으려고 곱셈 + 반올림으로 격자를 만든다
-            # (0.1+0.1+0.1 != 0.3 문제 회피).
-            self._n2_grid = np.array(
-                [round(self.n2_start + j * self.n2_step, 10) for j in range(k + 1)],
-                dtype=float,
-            )
-
-        # (cell_id, direction) -> [(cycle, q_this), ...] 유효 사이클 순서대로 누적.
-        # §6 Phase 0: 세그멘터는 셀마다 워커 안에서 새로 생성되므로 이 상태는
-        # 셀 간 오염 없이 자연스럽게 격리된다(q_abs._cap_ref와 동일 관례).
-        self._q_hist: dict[tuple[str, int], list[tuple[int, float]]] = {}
-        # (cell_id, direction) -> (bias, phase) — 고정 바이어스(+sine 위상), 첫 호출 시 확정.
-        self._noise_params: dict[tuple[str, int], tuple[float, float]] = {}
-        # ou 모드 전용 상태
         self._ou_rng: dict[tuple[str, int], np.random.Generator] = {}
         self._ou_state: dict[tuple[str, int], float] = {}
-        # 진단용: 마지막으로 계산된 노이즈 값(플랏 스크립트 등에서 재계산 없이 조회, OU
-        # 상태를 이중으로 전진시키지 않기 위함) — _noise_frac 호출 시마다 갱신.
+        self._last_calib: dict[tuple[str, int], int] = {}
+        self._calib_period_cache: dict[tuple[str, int], int] = {}
+        # 마지막으로 계산한 노이즈(OU 상태를 다시 전진시키지 않고 조회 — 3_integrity 그림용)
         self._last_noise: dict[tuple[str, int], float] = {}
 
     # ── 노이즈 ───────────────────────────────────────────────────────────────
 
-    def _noise_params_for(self, cell_id: str, direction: int) -> tuple[float, float]:
-        """(bias, phase) — bias는 두 모드 공통(고정 오프셋), phase는 sine 모드 전용."""
+    def _bias_for(self, cell_id: str, direction: int) -> float:
+        """(셀, 방향)별 고정 바이어스(최대 ±noise_amp/2), 첫 호출 시 확정."""
         key = (str(cell_id), int(direction))
-        params = self._noise_params.get(key)
-        if params is None:
+        bias = self._bias.get(key)
+        if bias is None:
             seed = zlib.crc32(f"{self.ref_seed}:{cell_id}:{direction}".encode())
-            rng = np.random.default_rng(seed)
-            bias = float(rng.uniform(-0.5, 0.5)) * self.noise_amp
-            phase = float(rng.uniform(0.0, 2.0 * np.pi))
-            params = (bias, phase)
-            self._noise_params[key] = params
-        return params
+            bias = float(np.random.default_rng(seed).uniform(-0.5, 0.5)) * self.noise_amp
+            self._bias[key] = bias
+        return bias
 
     def _offset_err_for(self, cell_id: str, direction: int) -> float:
-        """고정 offset 오차(A). bias와 동일 관례 — (cell,direction)마다 첫 호출 시 확정."""
+        """(셀, 방향)별 고정 offset 오차(A), 첫 호출 시 확정."""
         key = (str(cell_id), int(direction))
         val = self._offset_err.get(key)
         if val is None:
             seed = zlib.crc32(f"{self.ref_seed}:offset:{cell_id}:{direction}".encode())
-            rng = np.random.default_rng(seed)
-            val = float(rng.uniform(-1.0, 1.0)) * self.offset_amp
+            val = float(np.random.default_rng(seed).uniform(-1.0, 1.0)) * self.offset_amp
             self._offset_err[key] = val
         return val
 
-    def _noise_frac_sine(self, cell_id: str, direction: int, cycle: int, bias: float) -> float:
-        """결정론적 사인파(구버전 기본값) — 진폭 noise_amp/2, 물리적 근거는 약하나 재현·해석 단순."""
-        _, phase = self._noise_params_for(cell_id, direction)
-        return 0.5 * self.noise_amp * float(
-            np.sin(2.0 * np.pi * cycle / self.noise_period_cycles + phase)
-        )
-
     def _noise_frac_ou(self, cell_id: str, direction: int) -> float:
-        """Bounded random walk(Ornstein-Uhlenbeck, AR(1) 이산화).
-
-        noise_period_cycles를 평균회귀 특성시간으로 해석: phi=exp(-1/period) — period가
-        클수록 이전 값을 더 오래 "기억"해 더 느리게 표류한다. 정상분포 표준편차를
-        noise_amp/4로 고정해 exact AR(1) 재귀식(phi*prev + std*sqrt(1-phi^2)*eps)으로
-        period에 무관하게 항상 같은 정상분산을 유지한다(표준 OU 이산화 공식).
-        사이클 번호 간격이 아니라 **호출 순서**를 한 스텝으로 센다(§6 Phase 2-(b)
-        "가용 사이클 기준" 결정과 동일 관례 — ref_lag 히스토리 색인과 일관성 유지).
-        """
+        """OU 드리프트(AR(1) 정확 이산화): phi=exp(-1/period), 정상 표준편차 noise_amp/4.
+        호출 순서를 한 스텝으로 센다. 첫 호출은 정상분포에서 초기화한다."""
         key = (str(cell_id), int(direction))
         std = self.noise_amp / 4.0
         phi = float(np.exp(-1.0 / self.noise_period_cycles))
-
         rng = self._ou_rng.get(key)
         if rng is None:
             seed = zlib.crc32(f"{self.ref_seed}:ou:{cell_id}:{direction}".encode())
             rng = np.random.default_rng(seed)
             self._ou_rng[key] = rng
-            # 정상분포에서 초기화 — "이미 오래 진행 중이던 과정을 지금 관측 시작"으로
-            # 취급(첫 사이클부터 부자연스럽게 0에서 시작하지 않음).
             state = float(rng.normal(0.0, std))
         else:
             prev = self._ou_state[key]
             eps = float(rng.normal())
             state = phi * prev + std * float(np.sqrt(max(1.0 - phi ** 2, 0.0))) * eps
-
         self._ou_state[key] = state
         return state
 
     def _effective_calib_period(self, cell_id: str, direction: int) -> int:
-        """jitter를 반영한 실제 재보정 주기. (셀,방향)마다 한 번만 뽑아 고정한다
-        ("이 개체는 대략 T±jitter 주기로 재보정된다"는 단순화 — 재보정 이벤트마다
-        다시 뽑지 않음, 모듈 docstring 참고)."""
+        """jitter를 반영한 재보정 주기 — (셀, 방향)마다 한 번 뽑아 고정."""
         key = (str(cell_id), int(direction))
         period = self._calib_period_cache.get(key)
         if period is None:
@@ -466,16 +198,9 @@ class QFracRefSegmenter(QFracWideSegmenter):
         return period
 
     def _maybe_calibrate(self, cell_id: str, direction: int, cycle: int) -> None:
-        """calibration_period가 설정돼 있고 OU 모드일 때, 재보정 주기가 찼으면
-        드리프트 상태(+full 모드면 바이어스도) 리셋한다.
-
-        sine 모드는 상태가 없어(cycle의 순수 함수) 적용 대상이 아니다 — 조용히 no-op.
-        첫 관측 사이클에서는 리셋하지 않고 기준점만 잡는다 — 이 시점엔 아직
-        `_noise_frac_ou`가 OU 상태를 초기화(`_ou_rng`에 키 등록)하기 전이라, 여기서
-        `_ou_state`를 건드려도 `_noise_frac_ou`의 '최초 호출' 분기가 그 값을 무시하고
-        정상분포에서 새로 초기화해버리기 때문(그래서 첫 호출은 기준점만 기록).
-        """
-        if not self.calibration_period or self.noise_mode != "ou":
+        """재보정 주기가 찼으면 드리프트(full이면 바이어스·offset도)를 0으로. 첫 관측은 기준점만 기록
+        (그 시점엔 OU 상태가 아직 없어 리셋해도 _noise_frac_ou가 새로 초기화하기 때문)."""
+        if not self.calibration_period:
             return
         key = (str(cell_id), int(direction))
         cycle = int(cycle)
@@ -483,252 +208,115 @@ class QFracRefSegmenter(QFracWideSegmenter):
         if last is None:
             self._last_calib[key] = cycle
             return
-        period = self._effective_calib_period(cell_id, direction)
-        if cycle - last >= period:
+        if cycle - last >= self._effective_calib_period(cell_id, direction):
             self._ou_state[key] = 0.0
             self._last_calib[key] = cycle
-            self.n_calibrations[key] = self.n_calibrations.get(key, 0) + 1
             if self.calibration_mode == "full":
-                _, phase = self._noise_params_for(cell_id, direction)
-                self._noise_params[key] = (0.0, phase)
+                self._bias[key] = 0.0
                 if self.offset_amp > 0:
                     self._offset_err[key] = 0.0
 
-    def _noise_frac(
-        self,
-        cell_id: str,
-        direction: int,
-        cycle: int,
-        q_ref_raw: float,
-        t_cycle_s: float,
-    ) -> float:
-        """완만한(사이클축에 매끄러운) 노이즈.
-
-        구성: 셀·방향별 고정 바이어스(최대 ±noise_amp/2) + 느린 드리프트(ou 또는 sine) —
-        둘의 합은 [-noise_amp, +noise_amp]로 클리핑. 화이트노이즈(사이클마다 급변)가
-        아니라 §6 Phase 4 요구사항 5의 "완만한 fade" 형태. calibration_period가 설정돼
-        있으면 드리프트 상태를 주기적으로 리셋한다(모듈 docstring 참고) — 이 리셋 판정은
-        드리프트를 실제로 계산하기 전에 먼저 한다.
-        offset_amp > 0이면 여기에 센서 offset 오차 항(모듈 docstring "센서 offset 오차"
-        절 참고)을 더한다 — `offset_err_A * t_cycle_s / 3600 / q_ref_raw`, 별도로
-        ±noise_amp 클리핑 후 더해진다(두 오차원의 물리적 상한을 섞지 않기 위함이라,
-        총합이 noise_amp를 넘을 수 있다 — 짧은 세션에서 offset이 상대적으로 커지는
-        의도된 효과).
-        **부작용 있음(상태 전진)**: ou 모드는 호출마다 내부 상태가 한 스텝씩 진행되므로,
-        같은 (cell_id, direction, cycle)이라도 두 번 호출하면 다른 값이 나온다 — 진단
-        목적으로 노이즈 값만 다시 보고 싶으면 self._last_noise[(cell_id, direction)]를
-        조회할 것(재호출 금지).
-        """
+    def _noise_frac(self, cell_id: str, direction: int, cycle: int, q_ref_raw: float, t_cycle_s: float) -> float:
+        """바이어스 + OU 드리프트(±noise_amp 클립) [+ offset 항(따로 ±noise_amp 클립)].
+        OU 상태를 한 스텝 전진시키므로 같은 사이클에 두 번 부르면 안 된다 — 값은 _last_noise로 조회."""
         key = (str(cell_id), int(direction))
         self._maybe_calibrate(cell_id, direction, cycle)
-        bias, _ = self._noise_params_for(cell_id, direction)
-        if self.noise_mode == "ou":
-            drift = self._noise_frac_ou(cell_id, direction)
-        else:
-            drift = self._noise_frac_sine(cell_id, direction, cycle, bias)
+        bias = self._bias_for(cell_id, direction)
+        drift = self._noise_frac_ou(cell_id, direction)
         total = float(np.clip(bias + drift, -self.noise_amp, self.noise_amp))
         if self.offset_amp > 0 and q_ref_raw > 1e-9:
-            offset_A = self._offset_err_for(cell_id, direction)
-            offset_frac = offset_A * t_cycle_s / 3600.0 / q_ref_raw
+            offset_frac = self._offset_err_for(cell_id, direction) * t_cycle_s / 3600.0 / q_ref_raw
             total += float(np.clip(offset_frac, -self.noise_amp, self.noise_amp))
         self._last_noise[key] = total
         return total
 
-    # ── q_tot 훅 오버라이드 ──────────────────────────────────────────────────
+    # ── 분모 ─────────────────────────────────────────────────────────────────
 
-    def _normalizer(
-        self,
-        direction: int,
-        cell_id: str,
-        cycle: int,
-        q: np.ndarray,
-        dt: np.ndarray | None = None,
-    ) -> float:
+    def _normalizer(self, direction: int, cell_id: str, cycle: int, q: np.ndarray,
+                    dt: np.ndarray | None = None) -> float:
+        """이 (셀, 방향, 사이클)의 q_ref = q_ref_raw · (1 + noise). 호출마다 이력·노이즈 상태가 전진한다."""
         q_this = float(q[-1]) if len(q) > 0 else 0.0
-
         key = (str(cell_id), int(direction))
         hist = self._q_hist.setdefault(key, [])
         hist.append((int(cycle), q_this))
 
         if self.ref_hold_period is not None:
-            # 기준 용량 고정 모드(2026-11-18) — 순번 i 사이클은 마지막 재보정 순번
-            # ((i-1)//N)*N 사이클의 전하량을 쓴다. 첫 사이클(i=0)은 콜드스타트 폴백.
             i = len(hist) - 1
             if i == 0:
                 q_ref_raw = q_this
             else:
-                cal = ((i - 1) // self.ref_hold_period) * self.ref_hold_period
-                q_ref_raw = hist[cal][1]
+                q_ref_raw = hist[((i - 1) // self.ref_hold_period) * self.ref_hold_period][1]
         elif self.ref_lag <= 0 or len(hist) <= self.ref_lag:
-            # lag=0(초기 구현 기본값) 또는 콜드스타트(§4.5: 이 (셀,방향)에서 아직
-            # ref_lag개만큼의 과거 이력이 없음) → 그 사이클 자신으로 폴백.
-            q_ref_raw = q_this
+            q_ref_raw = q_this                       # lag=0 또는 콜드스타트
         else:
             q_ref_raw = hist[-(self.ref_lag + 1)][1]
 
         t_cycle_s = float(np.sum(dt)) if dt is not None and len(dt) > 0 else 0.0
-        noise_frac = self._noise_frac(cell_id, direction, cycle, q_ref_raw, t_cycle_s)
-        return q_ref_raw * (1.0 + noise_frac)
+        return q_ref_raw * (1.0 + self._noise_frac(cell_id, direction, cycle, q_ref_raw, t_cycle_s))
 
-    # ── n2 범위 모드: 랜덤 길이 타일링 ───────────────────────────────────────
+    # ── 세그먼트 ─────────────────────────────────────────────────────────────
 
-    def _n2_rng(
-        self, cell_id: str, cycle: int, direction: int, zone_name: str
-    ) -> np.random.Generator:
-        """(n2_seed, cell, cycle, direction, zone) 결정론적 RNG.
-
-        q_frac_wide._rng_for와 같은 관례(crc32로 문자열 → 비음수 정수)를 따른다.
-        존까지 시드에 넣는 이유: 같은 사이클 안에서도 hi/mid/lo가 서로 다른 길이
-        조합을 갖게 해 한 사이클이 통째로 "짧은 세그먼트만 있는 사이클"이 되지
-        않도록 하기 위함.
-        """
-        dir_key = 0 if direction > 0 else 1
-        cell_key = zlib.crc32(str(cell_id).encode())
-        zone_key = zlib.crc32(str(zone_name).encode())
-        return np.random.default_rng(
-            [self.n2_seed, cell_key, int(cycle), dir_key, zone_key]
-        )
-
-    def _tile_zone(
-        self, zone_start: float, zone_end: float, rng: np.random.Generator
-    ) -> list[tuple[float, float]]:
-        """존을 격자 길이 랜덤 조각으로 **틈 없이** 덮는다 (모듈 docstring 1~2단계).
-
-        마지막 조각은 길이를 격자값으로 유지한 채 끝점을 zone_end에 맞춰 놓기 때문에
-        앞 조각과 겹칠 수 있다 — 커버리지가 조건이므로 "겹침 허용, 틈 금지"를 택했다.
-        """
-        grid = self._n2_grid
-        bounds: list[tuple[float, float]] = []
-        s = zone_start
-        # 길이는 항상 n2_start(>0) 이상이라 s는 매 반복 최소 그만큼 전진한다 →
-        # 최대 ceil((zone_end-zone_start)/n2_start)회면 끝난다. 방어적 상한만 둔다.
-        max_tiles = int(np.ceil((zone_end - zone_start) / self.n2_start)) + 2
-        for _ in range(max_tiles):
-            length = float(grid[rng.integers(len(grid))])
-            if s + length >= zone_end - 1e-12:
-                bounds.append((zone_end - length, zone_end))
-                return bounds
-            bounds.append((s, s + length))
-            s += length
-        # 도달 불가(위 상한 계산상). 혹시 모를 경우에도 틈은 남기지 않는다.
-        bounds.append((min(s, zone_end - float(grid[0])), zone_end))
-        return bounds
-
-    def _merge_below_min_pts(
-        self,
-        bounds: list[tuple[float, float]],
-        q: np.ndarray,
-        q_tot: float,
-        zone_name: str,
-    ) -> list[tuple[float, float, bool]]:
-        """포인트 수 < min_pts 인 조각을 이웃에 병합 (모듈 docstring 4단계).
-
-        그냥 두면 _extract의 min_pts 필터에서 탈락해 그 구간이 통째로 커버리지
-        구멍이 된다. 뒤 조각으로 병합(마지막이면 앞 조각으로)해서 어떤 포인트도
-        버려지지 않게 한다.
-        반환: (start_qf, end_qf, merged) — merged=True면 이웃을 흡수한 조각.
-        self.n_merged는 "병합 **연산** 횟수"라 한 조각이 두 번 흡수하면 2가 더해진다
-        (merged=True 조각 수보다 클 수 있음).
-        """
-        def _count(s: float, e: float, is_last: bool) -> int:
-            lo_q, hi_q = s * q_tot, e * q_tot
-            # 마지막 조각만 상한 포함 — _extract의 마스킹 규칙과 반드시 일치해야 한다.
-            if is_last:
-                return int(((q >= lo_q) & (q <= hi_q)).sum())
-            return int(((q >= lo_q) & (q < hi_q)).sum())
-
-        out: list[list] = [[s, e, False] for s, e in bounds]
-        i = 0
-        while len(out) > 1 and i < len(out):
-            s, e, _ = out[i]
-            if _count(s, e, i == len(out) - 1) >= self.min_pts:
-                i += 1
+    def _extract(self, v, i, dt, q, direction: int, cell_id: str, cycle: int,
+                 seg_local: int) -> tuple[list[SegmentRecord], int]:
+        q_tot = self._normalizer(direction, cell_id, cycle, q, dt)
+        if q_tot < 0.05:
+            return [], seg_local
+        scenario_id = _ROUTING[0 if direction == 1 else 1][0]
+        sname = _SCENARIO_NAMES[scenario_id]
+        records: list[SegmentRecord] = []
+        for slot, start_qf in enumerate(self._starts):
+            end_qf = start_qf + self.n2
+            m = (q >= start_qf * q_tot) & (q < end_qf * q_tot)
+            if int(m.sum()) < self.min_pts:
                 continue
-            if i + 1 < len(out):
-                out[i + 1] = [min(s, out[i + 1][0]), out[i + 1][1], True]
-                out.pop(i)          # i 유지 — 합쳐진 조각을 다시 검사
-            else:
-                out[i - 1] = [out[i - 1][0], max(e, out[i - 1][1]), True]
-                out.pop(i)          # 앞 조각은 커지기만 하므로 재검사 불필요
-            self.n_merged[zone_name] = self.n_merged.get(zone_name, 0) + 1
-        return [(s, e, bool(mg)) for s, e, mg in out]
+            records.append(SegmentRecord(
+                cell_id=cell_id, cycle=cycle, seg_local_id=seg_local,
+                scenario_id=scenario_id, latent_class=0, direction=direction,
+                v=v[m], i=i[m], dt=dt[m], q=q[m],
+                meta={"zone": sname, "q_frac_lo": start_qf, "q_frac_hi": end_qf,
+                      "seg_len": float(end_qf - start_qf), "q_ref": q_tot, "slot": slot},
+            ))
+            seg_local += 1
+        return records, seg_local
 
-    def _segment_plan(
+    def iter_segments(
         self,
-        zone_start: float,
-        zone_end: float,
         cell_id: str,
         cycle: int,
-        direction: int,
-        zone_name: str,
-        q: np.ndarray,
-        q_tot: float,
-    ) -> list[tuple[float, float, bool, dict | None]]:
-        if not self._n2_range:
-            return super()._segment_plan(
-                zone_start, zone_end, cell_id, cycle, direction, zone_name, q, q_tot)
-
-        rng = self._n2_rng(cell_id, cycle, direction, zone_name)
-        tiles = self._tile_zone(zone_start, zone_end, rng)
-        tiles = self._merge_below_min_pts(tiles, q, q_tot, zone_name)
-
-        # 존 전체가 min_pts 미만이면 병합해도 살릴 수 없다 — 데이터 한계로 따로 기록.
-        if len(tiles) == 1:
-            lo_q, hi_q = tiles[0][0] * q_tot, tiles[0][1] * q_tot
-            if int(((q >= lo_q) & (q <= hi_q)).sum()) < self.min_pts:
-                self.zone_too_small[zone_name] = self.zone_too_small.get(zone_name, 0) + 1
-
-        last = len(tiles) - 1
-        # merged=True = 이웃을 흡수한 조각 — 사후 분석에서 "순수 격자 조각만" 걸러낼 때 사용.
-        return [(s, e, idx == last, {"merged": True} if mg else None)
-                for idx, (s, e, mg) in enumerate(tiles)]
-
-    def _track_zone_coverage(self) -> bool:
-        # 범위 모드는 100% 커버리지가 설계 조건이므로 항상 실측해서 남긴다
-        # (_4_data_hi/<axis_dir>/coverage_stats.txt).
-        return self._n2_range
-
-    def reset_counters(self) -> None:
-        super().reset_counters()
-        self.zone_too_small = {}
-        self.n_merged = {}
-        self.n_calibrations = {}
-
-    # ── 공개 API ─────────────────────────────────────────────────────────────
+        dis_v: np.ndarray,
+        dis_i: np.ndarray,
+        dis_dt: np.ndarray,
+        dis_q: np.ndarray,
+        chg_v: np.ndarray | None = None,
+        chg_i: np.ndarray | None = None,
+        chg_dt: np.ndarray | None = None,
+        chg_q: np.ndarray | None = None,
+    ) -> Iterator[SegmentRecord]:
+        seg_local = 0
+        if len(dis_v) >= self.min_pts:
+            recs, seg_local = self._extract(dis_v, dis_i, dis_dt, dis_q, -1, cell_id, cycle, seg_local)
+            yield from recs
+        # 충전은 CC+CV 전체(100% = 그 사이클 실제 완충 전하량)
+        if chg_v is not None and len(chg_v) >= self.min_pts:
+            recs, seg_local = self._extract(chg_v, chg_i, chg_dt, chg_q, +1, cell_id, cycle, seg_local)
+            yield from recs
 
     def get_spec(self) -> ScenarioSpec:
-        spec = super().get_spec()
-        spec.axis = "q_frac_ref"
-        spec.params = dict(spec.params)
-        spec.params.update({
-            "ref_lag": self.ref_lag,
-            "noise_amp": self.noise_amp,
-            "noise_mode": self.noise_mode,
-            "noise_period_cycles": self.noise_period_cycles,
-            "ref_seed": self.ref_seed,
-        })
-        if self._n2_range:
-            # 범위 모드일 때만 넣는다 — 고정 n2 런의 scenario_spec.json과 경로 태그가
-            # 예전과 100% 동일하게 유지되도록(하위 호환, n2_path_tag 참고).
-            spec.params.update({
-                "n2_start": self.n2_start,
-                "n2_end": self.n2_end,
-                "n2_step": self.n2_step,
-                "n2_seed": self.n2_seed,
-            })
+        # params의 키·순서는 R7 전 spec과 같다(데이터 폴더·run의 scenario_spec.json과 비트 동일).
+        # random_segment·seg_len_pts·assign·tile_scope는 지금은 고정값이지만 옛 spec 형식을 유지하려고 남긴다.
+        params = {"n2": self.n2, "random_segment": False, "seg_len_pts": 20, "min_pts": self.min_pts,
+                  "assign": "none", "n_seg": full_cover_n_seg(self.n_seg, self.n2), "tile_scope": "full",
+                  "ref_lag": self.ref_lag, "noise_amp": self.noise_amp, "noise_mode": self.noise_mode,
+                  "noise_period_cycles": self.noise_period_cycles, "ref_seed": self.ref_seed}
         if self.calibration_period is not None:
-            # calibration 미사용 런의 scenario_spec.json/경로 태그는 예전과 100% 동일하게
-            # 유지되도록 사용할 때만 넣는다(하위 호환, calib_path_tag와 동일 원칙).
-            spec.params.update({
-                "calibration_period": self.calibration_period,
-                "calibration_mode": self.calibration_mode,
-                "calibration_jitter": self.calibration_jitter,
-            })
+            params.update({"calibration_period": self.calibration_period,
+                           "calibration_mode": self.calibration_mode,
+                           "calibration_jitter": self.calibration_jitter})
         if self.offset_amp > 0:
-            # offset_amp=0(기본) 런의 경로/spec은 예전과 100% 동일하게 유지(하위 호환,
-            # offset_path_tag와 동일 원칙).
-            spec.params["offset_amp"] = self.offset_amp
+            params["offset_amp"] = self.offset_amp
         if self.ref_hold_period is not None:
-            # 미사용 런의 spec/경로는 예전과 100% 동일하게 유지(calib_path_tag와 동일 원칙).
-            spec.params["ref_hold_period"] = self.ref_hold_period
-        return spec
+            params["ref_hold_period"] = self.ref_hold_period
+        return ScenarioSpec(
+            axis="q_frac_ref", n_scenarios=2, scenario_names=list(_SCENARIO_NAMES), n_classes=1,
+            class_names=["all"], routing=[list(r) for r in _ROUTING], classifier_default="none", params=params,
+        )

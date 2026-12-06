@@ -78,6 +78,13 @@ def _qfref_axis_tag(axis_cfg: dict) -> str:
 # 경로. 하드코딩 문자열이 아니라 위 ACTIVE_AXIS_CONFIG 자체에서 계산 — 축을 바꿀 때마다
 # 손으로 태그를 다시 조립할 필요 없음. Step 5~6(train/test) 전부 이 값을 읽는다.
 _ACTIVE_AXIS_DIR = DATA_4_HI_ROOT / "q_frac_ref" / _qfref_axis_tag(ACTIVE_AXIS_CONFIG)
+# 진단용: Step 5 학습이 읽을 데이터 폴더(cycle/·seg/를 담은 축 태그 폴더)를 직접 지정.
+# None=위에서 ACTIVE_AXIS_CONFIG로 계산한 폴더. 세그먼트 배치(방향당 슬롯)가 지금 축 설정과 같은
+# 데이터만 넣을 것(예: 옛 nf 폴더 — 세그먼트·형태 외 HI 동일, 형태 HI 기준 곡선만 다름).
+# Step 4 추출 경로에는 영향 없음. Step 6은 run의 config.yaml에 저장된 경로를 읽는다.
+FIXED_DATA_DIR_OVERRIDE = None
+if FIXED_DATA_DIR_OVERRIDE is not None:
+    _ACTIVE_AXIS_DIR = type(DATA_4_HI_ROOT)(FIXED_DATA_DIR_OVERRIDE)
 ACTIVE_DATA_DIR = str(_ACTIVE_AXIS_DIR / "cycle").replace("\\", "/")
 ACTIVE_SEG_DATA_DIR = str(_ACTIVE_AXIS_DIR / "seg").replace("\\", "/")
 

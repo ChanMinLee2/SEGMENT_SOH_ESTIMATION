@@ -24,7 +24,6 @@ from __future__ import annotations
 import argparse
 import copy
 import json
-import math
 import sys
 import time
 from datetime import datetime
@@ -114,39 +113,6 @@ def _mean_off_hi_count(model: SCRModel) -> float:
     return float(sum(off_counts) / len(off_counts))
 
 
-def _soh_bin_weights(target: torch.Tensor, edges: list[float], power: float) -> list[float]:
-    """2026-11-06: SOH 구간 가중 MSE의 구간별 가중치 — train 타깃의 구간별 샘플 수에
-    반비례(^power)하고, train 샘플 평균 가중치가 1이 되도록 정규화한다(손실 스케일과
-    lambda_l0 균형 유지). 빈 구간은 가중치 0(어차피 샘플이 없음). 구간 i는
-    edges[i-1] <= SOH < edges[i] (scr_loss.py의 bucketize(right=True)와 동일)."""
-    idx = torch.bucketize(target, torch.tensor(edges, dtype=target.dtype), right=True)
-    counts = torch.bincount(idx, minlength=len(edges) + 1).double()
-    raw = torch.where(counts > 0, counts.clamp(min=1) ** (-power), torch.zeros_like(counts))
-    raw = raw / ((raw * counts).sum() / counts.sum())
-    bounds = ["-inf", *[f"{e:.2f}" for e in edges], "inf"]
-    for i, (n, w) in enumerate(zip(counts.tolist(), raw.tolist())):
-        print(f"[p1v2] soh-bin [{bounds[i]}, {bounds[i + 1]}): n={int(n):>7d} "
-              f"({n / counts.sum().item():6.2%})  weight={w:.3f}")
-    return raw.tolist()
-
-
-def _set_hl_gauss_cfg(model_cfg: dict, target: torch.Tensor) -> None:
-    """2026-11-07: HL-Gauss 칸 설정을 cfg["model"]에 기록한다 — 범위는 train 타깃에서만 정하고
-    (val/test 미사용), config.yaml에 그대로 저장돼 test.py가 같은 칸으로 모델을 다시 만든다."""
-    lo_margin, hi_margin = P.FIXED_HL_RANGE_MARGIN
-    width = P.FIXED_HL_BIN_WIDTH
-    lo = float(target.min()) - lo_margin
-    n_bins = int(math.ceil((float(target.max()) + hi_margin - lo) / width))
-    model_cfg.update({
-        "reg_loss": "hl_gauss", "hl_min": round(lo, 6), "hl_max": round(lo + n_bins * width, 6),
-        "hl_n_bins": n_bins, "hl_sigma": width * P.FIXED_HL_SIGMA_RATIO,
-        "hl_loss_scale": float(P.ACTIVE_HL_LOSS_SCALE),
-    })
-    print(f"[p1v2] reg_loss=hl_gauss: 칸 {n_bins}개 [{model_cfg['hl_min']:.4f}, {model_cfg['hl_max']:.4f}] "
-          f"(train SOH {float(target.min()):.4f}~{float(target.max()):.4f}), sigma={model_cfg['hl_sigma']:.5f}, "
-          f"손실 배율 κ={model_cfg['hl_loss_scale']}")
-
-
 def t1_set_params_and_config() -> SimpleNamespace:
     """1) 파라미터 및 컨피그 세팅 — parameters.py에서 그대로 읽는 실행 파라미터를 전부
     모으고, cfg(P1_MODEL_CONFIG 사본)에 반영한 뒤 세그먼터 spec까지 만든다."""
@@ -168,18 +134,7 @@ def t1_set_params_and_config() -> SimpleNamespace:
     lambda_l0_override = P.ACTIVE_LAMBDA_L0_OVERRIDE
     l0_warmup_epochs_override = P.FIXED_L0_WARMUP_EPOCHS_OVERRIDE
     l0_norm_constant = P.FIXED_L0_NORM_CONSTANT
-    hi_cost_weighted_l0 = P.ACTIVE_HI_COST_WEIGHTED_L0
     val_rmse_epsilon = P.FIXED_VAL_RMSE_EPSILON
-    soh_bin_edges = getattr(P, "ACTIVE_SOH_BIN_WEIGHT_EDGES", None)
-    if soh_bin_edges is not None:
-        soh_bin_edges = sorted(float(e) for e in soh_bin_edges)
-    soh_bin_power = getattr(P, "FIXED_SOH_BIN_WEIGHT_POWER", 1.0)
-    reg_loss = getattr(P, "ACTIVE_REG_LOSS", "mse")
-    if reg_loss not in ("mse", "hl_gauss"):
-        raise RuntimeError(f"ACTIVE_REG_LOSS은 'mse' | 'hl_gauss' (받은 값: {reg_loss!r})")
-    ckpt_select_rule = getattr(P, "ACTIVE_CKPT_SELECT_RULE", "legacy")
-    if ckpt_select_rule not in ("legacy", "tiebreak"):
-        raise RuntimeError(f"ACTIVE_CKPT_SELECT_RULE은 'legacy' | 'tiebreak' (받은 값: {ckpt_select_rule!r})")
 
     device = _resolve_device(device_str)
     torch.manual_seed(seed)
@@ -205,10 +160,7 @@ def t1_set_params_and_config() -> SimpleNamespace:
         max_epochs_override=max_epochs_override, patience=patience,
         batch_size_override=batch_size_override, lambda_l0_override=lambda_l0_override,
         l0_warmup_epochs_override=l0_warmup_epochs_override, l0_norm_constant=l0_norm_constant,
-        hi_cost_weighted_l0=hi_cost_weighted_l0,
         val_rmse_epsilon=val_rmse_epsilon,
-        soh_bin_edges=soh_bin_edges, soh_bin_power=soh_bin_power, reg_loss=reg_loss,
-        ckpt_select_rule=ckpt_select_rule,
     )
 
 
@@ -241,8 +193,6 @@ def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace) -
     train_loader = FastTensorLoader(data.train_ds, tr_cfg["batch_size"], shuffle=True)
     val_loader = FastTensorLoader(data.val_ds, tr_cfg["batch_size"], shuffle=False)
 
-    if params.reg_loss == "hl_gauss":
-        _set_hl_gauss_cfg(cfg["model"], data.train_ds.target)
     # regression_model은 cfg["model"]에 저장된 값(기본 transformer) 그대로 쓴다.
     p1_model_cfg = dict(cfg["model"])
 
@@ -250,24 +200,12 @@ def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace) -
         d_head=cfg["model"]["d_head"], dropout=cfg["model"]["dropout"],
         spec=params.spec, model_cfg=p1_model_cfg,
     ).to(params.device)
-    soh_bin_weights = None
-    if params.soh_bin_edges is not None:
-        soh_bin_weights = _soh_bin_weights(data.train_ds.target, params.soh_bin_edges, params.soh_bin_power)
-
     loss_cfg = cfg["loss"]
     loss_fn = SCRLoss(lambda_l0=loss_cfg["lambda_l0"],
-                       l0_norm_constant=params.l0_norm_constant,
-                       hi_cost_weighted=params.hi_cost_weighted_l0,
-                       soh_bin_edges=params.soh_bin_edges,
-                       soh_bin_weights=soh_bin_weights,
-                       hl_edges=(model.hl_edges.cpu() if model.hl_gauss else None),
-                       hl_sigma=cfg["model"].get("hl_sigma"),
-                       hl_scale=cfg["model"].get("hl_loss_scale", 1.0)).to(params.device)
+                       l0_norm_constant=params.l0_norm_constant).to(params.device)
     if params.l0_norm_constant is not None:
         print(f"[p1v2] l0-norm-constant 적용: _l0_penalty를 n_scenarios 대신 "
               f"{params.l0_norm_constant}로 나눔")
-    print(f"[p1v2] hi-cost-weighted-l0: {params.hi_cost_weighted_l0} "
-          f"({'CATEGORY_COSTS 가중' if params.hi_cost_weighted_l0 else '균일 비용 1.0(기본)'})")
 
     if params.lambda_l0_override is not None:
         loss_cfg["lambda_l0"] = params.lambda_l0_override
@@ -345,10 +283,6 @@ def t5_define_output_paths(params: SimpleNamespace, data: SimpleNamespace, hyper
         "output_dir": str(output_dir),
         "n_hi": N_HI, "exclude_stat_leak": EXCLUDE_STAT_LEAK, "exclude_dqdv_leak": EXCLUDE_DQDV_LEAK,
         "l0_norm_constant": params.l0_norm_constant,
-        "hi_cost_weighted_l0": params.hi_cost_weighted_l0,
-        "soh_bin_edges": params.soh_bin_edges, "soh_bin_power": params.soh_bin_power,
-        "reg_loss": params.reg_loss,
-        "ckpt_select_rule": params.ckpt_select_rule,
         "status": "in_progress",  # 최종 write에서는 이 키가 아예 빠짐(=완료) -- get()으로만 읽는
             # 기존 소비자(test.py 등)에는 영향 없음
     }
@@ -457,19 +391,15 @@ def t6_run_training_loop(params: SimpleNamespace, hyperparams: SimpleNamespace, 
         # L0가 완전히 램프된 에폭부터 체크포인트 후보.
         if epoch >= l0_fully_ramped_ep:
             rmse_diff = val_rmse_v - best_val_rmse
-            if params.ckpt_select_rule == "tiebreak":
-                # 2026-11-05: legacy는 sat이 조금만 낮아도 val이 얼마나 나빠졌든 선택하고 best_val_rmse를
-                # 그 나쁜 값으로 덮어써 기준이 계속 느슨해졌다(1029_0347: 선택 59회 중 22회가 val 악화,
-                # 최종 val 0.01431 vs 램프 후 최소 0.01414). 위 best_sat 주석의 원래 의도대로 sat은
-                # ε 이내 동률에서만 tie-break로 쓰고, best_val_rmse는 최솟값만 유지한다.
-                is_better = (rmse_diff <= -params.val_rmse_epsilon) or (
-                    abs(rmse_diff) < params.val_rmse_epsilon and sat < best_sat)
-            else:
-                is_better = (rmse_diff <= -params.val_rmse_epsilon) or (sat < best_sat)
+            # 2026-11-05 tiebreak 규칙(2026-12-06 R9부터 유일한 규칙): val이 ε 이상 좋아지면 선택하고,
+            # sat은 val이 ε 이내 동률일 때만 tie-break로 쓴다. best_val_rmse는 최솟값만 유지한다.
+            # (옛 legacy 규칙은 sat이 조금만 낮아도 val이 나빠진 에폭을 고르고 best_val_rmse를 그 값으로
+            # 덮어써 기준이 계속 느슨해졌다 — 1029_0347: 선택 59회 중 22회가 val 악화.)
+            is_better = (rmse_diff <= -params.val_rmse_epsilon) or (
+                abs(rmse_diff) < params.val_rmse_epsilon and sat < best_sat)
             if is_better:
                 best_sat = sat
-                best_val_rmse = (min(best_val_rmse, val_rmse_v) if params.ckpt_select_rule == "tiebreak"
-                                 else val_rmse_v)
+                best_val_rmse = min(best_val_rmse, val_rmse_v)
                 best_epoch = epoch
                 is_selected = True
                 no_improve = 0
@@ -544,10 +474,6 @@ def t7_save_results(params: SimpleNamespace, data: SimpleNamespace, hyperparams:
         "output_dir": str(output_dir),
         "n_hi": N_HI, "exclude_stat_leak": EXCLUDE_STAT_LEAK, "exclude_dqdv_leak": EXCLUDE_DQDV_LEAK,
         "l0_norm_constant": params.l0_norm_constant,
-        "hi_cost_weighted_l0": params.hi_cost_weighted_l0,
-        "soh_bin_edges": params.soh_bin_edges, "soh_bin_power": params.soh_bin_power,
-        "reg_loss": params.reg_loss,
-        "ckpt_select_rule": params.ckpt_select_rule,
     }
     (output_dir / "p1v2_summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"\n[p1v2] 선택된 epoch={loop.best_epoch} (gate_saturation={loop.best_sat:.4f})")

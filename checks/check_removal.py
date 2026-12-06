@@ -159,19 +159,44 @@ STAGE_SPEC: dict[str, dict] = {
         metrics_gone=["test.oracle.breakdown.level_all"],
         split_json_gone=[],
     ),
+    "R9": dict(
+        title="꺼진 실험 토글·망가진 도구 정리(HL-Gauss·SOH 구간 가중·legacy 체크포인트 규칙·q_ref 입력·"
+              "제곱/코사인 λ 일정·비용 가중 L0, routing_table, 독립 도구 5개)",
+        tokens=["hl_gauss", "hl_edges", "hl_centers", "hl_n_bins", "hl_sigma", "hl_loss_scale",
+                "_set_hl_gauss_cfg", "_hl_gauss_ce", "soh_bin", "SOH_BIN", "ckpt_select_rule",
+                "CKPT_SELECT_RULE", "soc_ref", "SOC_REF", "transform_q_ref", "q_ref_mean_",
+                "exp_ramp", "cyclic", "lambda_l0_cycle", "hi_cost_weighted", "HI_COST_WEIGHTED",
+                "cost_vec", "get_hi_cost_vector", "CATEGORY_COSTS", "REG_LOSS", "HL_LOSS_SCALE",
+                "FIXED_HL_", "routing_table", "routing_dir", "_build_hi_groups", "_HI_META",
+                "CHG_SEGS", "DIS_SEGS", "ALL_SEGS", "profile_hi_timing", "seg_corr_analysis",
+                "redundancy_gate_resolution", "e2_ir_partial", "rev_check"],
+        removed_paths=["4_hi_analysis/e2_ir_partial.py", "4_hi_analysis/tools/profile_hi_timing.py",
+                       "4_hi_analysis/tools/redundancy_gate_resolution.py",
+                       "4_hi_analysis/tools/seg_corr_analysis.py", "3_integrity/rev_check"],
+        param_keys=["ACTIVE_CKPT_SELECT_RULE", "ACTIVE_SOH_BIN_WEIGHT_EDGES", "FIXED_SOH_BIN_WEIGHT_POWER",
+                    "ACTIVE_REG_LOSS", "ACTIVE_HL_LOSS_SCALE", "FIXED_HL_BIN_WIDTH", "FIXED_HL_SIGMA_RATIO",
+                    "FIXED_HL_RANGE_MARGIN", "ACTIVE_HI_COST_WEIGHTED_L0", "ACTIVE_SOC_REF_TO_REGRESSION"],
+        cfg_keys=["model.soc_ref_to_regression"],
+        log_cols=[],
+        summary_keys=["hi_cost_weighted_l0", "soh_bin_edges", "soh_bin_power", "reg_loss", "ckpt_select_rule"],
+        files_gone=["routing/routing_table.csv"],
+        metrics_gone=[],
+        split_json_gone=[],
+        variants_gone=["mlp_socref", "transformer_hl", "transformer_lossopts"],
+    ),
 }
 
 STEPS_EXPECTED = {
     "R0": [1, 2, 3, 4, 5, 6, 7, 8, 9], "R1": [1, 2, 3, 4, 5, 6, 7, 8, 9], "R2": [1, 2, 3, 4, 5, 6, 8, 9],
     "R3": [1, 2, 3, 4, 5, 8, 9], "R4": [1, 2, 3, 4, 8, 9], "R5": [1, 2, 3, 4, 8, 9], "R6": [1, 2, 3, 4, 5, 6],
-    "R7": [1, 2, 3, 4, 5, 6], "R8": [1, 2, 3, 4, 5, 6],
+    "R7": [1, 2, 3, 4, 5, 6], "R8": [1, 2, 3, 4, 5, 6], "R9": [1, 2, 3, 4, 5, 6],
 }
 
 
 def cum(stage: str, field: str) -> list:
     out = []
     for s in L.STAGES[1: L.stage_idx(stage) + 1]:
-        out += STAGE_SPEC[s][field]
+        out += STAGE_SPEC[s].get(field, [])
     return out
 
 
@@ -203,6 +228,9 @@ def scan_files(stage: str, token_stage: str | None = None) -> list[Path]:
                   L.ROOT / "data_directories.py"]
     if token_stage is not None and L.stage_idx(token_stage) >= 8:
         files += [L.ROOT / "2_preprocess" / "preprocess.py", L.ROOT / "4_hi_analysis" / "constants.py"]
+    if token_stage is not None and L.stage_idx(token_stage) >= 9:
+        files += [L.ROOT / "4_hi_analysis" / "plot.py"]
+        dirs.append("3_integrity")
     for d in dirs:
         base = L.ROOT / d
         if base.exists():
@@ -356,7 +384,8 @@ def compare_probe(stage: str, new_p: Path, gold_p: Path, R: Results, gid: str = 
     ua, ub = a["unit"], b["unit"]
     names_ok, fwd_ok, grad_ok, l0_ok, hand_ok, eff_ok = [], [], [], [], [], []
     l0_exact = []
-    for v in ua:
+    gone_v = set(cum(stage, "variants_gone"))
+    for v in [v for v in ua if v not in gone_v]:
         x, y = ua[v], ub[v]
         names_ok.append(x["param_names"] == y["param_names"] and x["state_keys"] == y["state_keys"]
                         and all(torch.equal(x["params"][k], y["params"][k]) for k in x["params"]))
@@ -371,8 +400,9 @@ def compare_probe(stage: str, new_p: Path, gold_p: Path, R: Results, gid: str = 
         l0_exact.append(all(x["loss"][k] == y["loss"][k] for k in ("total", "mse", "l0")))
         hand_ok.append(abs(y["loss"]["l0"] - y["l0_hand"]) <= 1e-6 * max(1.0, abs(y["l0_hand"])))
         eff_ok.append(torch.equal(x["eff"], y["eff"]))
-    nv = len(ua)
-    bad = lambda arr: [v for v, ok in zip(ua, arr) if not ok]  # noqa: E731
+    kept_v = [v for v in ua if v not in gone_v]
+    nv = len(kept_v)
+    bad = lambda arr: [v for v, ok in zip(kept_v, arr) if not ok]  # noqa: E731
     R.add(f"{gid}1", f"파라미터 이름·초기값·state_dict 키 = 기준 ({nv}개 모델 변형)", all(names_ok), str(bad(names_ok)))
     R.add(f"{gid}2", "순전파(train·eval cap_pred, 게이트 z) 비트 동일", all(fwd_ok), str(bad(fwd_ok)))
     R.add(f"{gid}3", "파라미터별 그래디언트 비트 동일", all(grad_ok), str(bad(grad_ok)))
@@ -599,7 +629,8 @@ def compare_T(stage: str, new: Path, gold: Path, R: Results, gid: str = "T") -> 
     ev_bad = []
     if L.sha256_file(new / "predictions/test_predictions.csv") != L.sha256_file(gold / "predictions/test_predictions.csv"):
         ev_bad.append("test_predictions.csv")
-    if L.sha256_file(new / "routing/routing_table.csv") != L.sha256_file(gold / "routing/routing_table.csv"):
+    if ("routing/routing_table.csv" not in cum(stage, "files_gone")
+            and L.sha256_file(new / "routing/routing_table.csv") != L.sha256_file(gold / "routing/routing_table.csv")):
         ev_bad.append("routing_table.csv")
     m_new, m_old = _flatten(L.load_json(new / "metrics/metrics.json")), _flatten(L.load_json(gold / "metrics/metrics.json"))
     if any(m_new[k] != m_old.get(k) for k in m_new):

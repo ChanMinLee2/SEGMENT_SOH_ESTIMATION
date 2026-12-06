@@ -147,11 +147,6 @@ def _common(text: str, ds: str) -> str:
     fixed = [
         (r'^FIXED_L0_NORM_CONSTANT = \S+', 'FIXED_L0_NORM_CONSTANT = None'),
         (r'^ACTIVE_N_HI = \d+', 'ACTIVE_N_HI = 63'),
-        (r'^ACTIVE_CKPT_SELECT_RULE = "[a-z]+"', 'ACTIVE_CKPT_SELECT_RULE = "tiebreak"'),
-        (r'^ACTIVE_REG_LOSS = "\w+"', 'ACTIVE_REG_LOSS = "mse"'),
-        (r'^ACTIVE_SOH_BIN_WEIGHT_EDGES = .+$', 'ACTIVE_SOH_BIN_WEIGHT_EDGES = None'),
-        (r'^ACTIVE_SOC_REF_TO_REGRESSION = (True|False)', 'ACTIVE_SOC_REF_TO_REGRESSION = False'),
-        (r'^ACTIVE_HI_COST_WEIGHTED_L0 = (True|False)', 'ACTIVE_HI_COST_WEIGHTED_L0 = False'),
         (r'^ACTIVE_MAX_EPOCHS = \S+', 'ACTIVE_MAX_EPOCHS = None'),
         (r'^ACTIVE_PATIENCE = \S+', 'ACTIVE_PATIENCE = None'),
         (r'^ACTIVE_BATCH_SIZE = \S+', 'ACTIVE_BATCH_SIZE = None'),

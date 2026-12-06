@@ -9,7 +9,7 @@ model_cfg["regression_model"] 값에 따라 회귀 헤드를 고른다(기본 tr
   i_transformer  : Inverted Transformer — 입력 피처 전부가 독립 토큰 (feature-wise attention)
   resnet_tab     : ResNet for tabular (Gorishniy et al., NeurIPS 2021) — skip-connection blocks
 
-입력 = 방향 게이트를 통과한 raw HI 블록(N_HI) + direction + cap_init [+ q_ref].
+입력 = 방향 게이트를 통과한 raw HI 블록(N_HI) + direction + cap_init.
 """
 
 from __future__ import annotations
@@ -78,7 +78,6 @@ class TransformerHead(nn.Module):
       readout="cls"      : 평균 대신 학습 가능한 CLS 토큰을 맨 앞에 붙이고 그 출력으로 읽는다
       attn_off=True      : 각 토큰이 자기 자신만 보도록 attention을 막는다(토큰 간 상호작용
                  제거 어블레이션, readout="mean" 전용 — CLS는 다른 토큰을 못 보면 의미 없음)
-      n_out>1            : 스칼라 대신 n_out개 logit(HL-Gauss 칸별 logit)을 낸다
     """
 
     def __init__(
@@ -91,7 +90,6 @@ class TransformerHead(nn.Module):
         hi_tokens: str = "block",
         readout: str = "mean",
         attn_off: bool = False,
-        n_out: int = 1,
     ):
         super().__init__()
         if hi_tokens not in ("block", "category"):
@@ -103,7 +101,6 @@ class TransformerHead(nn.Module):
         self.hi_tokens = hi_tokens
         self.readout = readout
         self.attn_off = attn_off
-        self.n_out = n_out
         if hi_tokens == "category":
             self.cat_sizes = [n for _, n in get_hi_category_counts()]
             self.scen_embed = None
@@ -122,7 +119,7 @@ class TransformerHead(nn.Module):
             norm_first=True,     # Pre-LN: 학습 안정성 향상
         )
         self.encoder = nn.TransformerEncoder(enc_layer, num_layers=n_layers)
-        self.output  = nn.Linear(d_model, n_out)
+        self.output  = nn.Linear(d_model, 1)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # x: (B, N_HI + 2)
@@ -150,8 +147,7 @@ class TransformerHead(nn.Module):
             mask = ~torch.eye(T, dtype=torch.bool, device=x.device)
         out    = self.encoder(tokens, mask=mask)       # (B, T, d)
         pooled = out[:, 0] if self.cls_token is not None else out.mean(dim=1)   # (B, d)
-        logits = self.output(pooled)
-        return logits.squeeze(-1) if self.n_out == 1 else logits   # (B,) 또는 (B, n_out)
+        return self.output(pooled).squeeze(-1)       # (B,)
 
 
 # ---------------------------------------------------------------------------
@@ -287,32 +283,9 @@ def build_cap_head(model_cfg: dict, d_head: int = 128, dropout: float = 0.1) -> 
     n_layers = model_cfg.get("tr_n_layers", 2)
     d_ff     = model_cfg.get("tr_d_ff",     d_head * 2)
 
-    # soc_ref_to_regression(ACTIVE_SOC_REF_TO_REGRESSION, 2026-10-20) — cap_head 입력에
-    # q_ref(참조용량, z-scored) 스칼라 1칸을 추가. 토큰/임베딩 폭이 하드코딩된
-    # Transformer류는 아직 미지원 — mlp/resnet_tab만 (head_in을 생성자 인자로 그냥 받아
-    # 쓰는 구조라 +1만 하면 끝).
-    soc_ref = bool(model_cfg.get("soc_ref_to_regression", False))
-    if soc_ref and rtype not in ("mlp", "resnet_tab"):
-        raise NotImplementedError(
-            f"soc_ref_to_regression=True는 아직 mlp/resnet_tab만 지원합니다 (rtype={rtype}). "
-            "다른 헤드는 입력 폭이 구조에 하드코딩돼 있어(TransformerHead 등) 스칼라 1칸을 "
-            "추가하려면 함께 수정이 필요합니다."
-        )
-
-    # HL-Gauss(2026-11-07): 회귀 헤드가 스칼라 대신 칸별 logit(hl_n_bins개)을 낸다 — 기댓값
-    # 변환은 scr_model.py forward()가 한다. 지금은 transformer 헤드만 지원.
-    n_out = int(model_cfg.get("hl_n_bins", 1)) if model_cfg.get("reg_loss", "mse") == "hl_gauss" else 1
-    if n_out > 1 and rtype != "transformer":
-        raise NotImplementedError(f"reg_loss='hl_gauss'는 아직 transformer 헤드만 지원합니다 (rtype={rtype}).")
-
-    head_in = _HEAD_IN
-    if soc_ref:
-        head_in += 1
-
     if rtype == "mlp":
         return MLPHead(d_head=d_head, dropout=dropout,
-                       mlp_hidden_dims=model_cfg.get("mlp_hidden_dims"),
-                       head_in=head_in)
+                       mlp_hidden_dims=model_cfg.get("mlp_hidden_dims"))
 
     if rtype == "transformer":
         return TransformerHead(
@@ -321,7 +294,6 @@ def build_cap_head(model_cfg: dict, d_head: int = 128, dropout: float = 0.1) -> 
             hi_tokens=model_cfg.get("tr_hi_tokens", "block"),
             readout=model_cfg.get("tr_readout", "mean"),
             attn_off=bool(model_cfg.get("tr_attn_off", False)),
-            n_out=n_out,
         )
 
     if rtype in ("i_transformer", "itransformer"):
@@ -336,7 +308,6 @@ def build_cap_head(model_cfg: dict, d_head: int = 128, dropout: float = 0.1) -> 
             d_hidden_factor=model_cfg.get("resnet_d_hidden_factor", 2.0),
             n_blocks=model_cfg.get("resnet_n_blocks", 4),
             dropout=dropout,
-            head_in=head_in,
         )
 
     raise ValueError(

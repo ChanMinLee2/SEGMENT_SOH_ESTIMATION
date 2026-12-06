@@ -3,26 +3,16 @@ SCR composite loss.
 
   L = MSE(cap_pred, cap_target) + lambda_l0 * L0_penalty
 
-L0_penalty: 방향 게이트별 E[활성 HI 비용] 합 / n_scenarios(또는 l0_norm_constant).
-  P(HI_i active in gate s) = p_scen_i (방향 게이트 확률).
+L0_penalty: 방향 게이트별 Σ_i P(HI_i active) 합 / n_scenarios(또는 l0_norm_constant).
+  HI마다 비용 1 — 순수 "활성 게이트 개수"가 페널티다.
   2026-12-04 R1: 분류기 CE 항과 분류용 게이트 확률 결합을 제거했다.
   2026-12-04 R2: 커널 HI 게이트 L0 항을 제거했다.
-
-hi_cost_weighted(2026-09-19, 기본 False로 전환): True면 raw HI는 CATEGORY_COSTS
-(stat/diff/lfp/morph)로 L0 페널티를 가중한다.
-False(기본)면 전부 균일 비용 1.0 — 순수 "활성 게이트 개수"만 페널티가 된다.
-raw HI 카테고리 비용이 `4_hi_analysis/hi_profile/hi_timing_cost.json` 실측치로
-바뀌면서(stat이 diff/lfp보다 훨씬 비싸게 나옴 — 실측 알고리즘 복잡도 때문이지 "카테고리"
-자체의 문제가 아님, 논의 진행 중) 이 항을 잠깐 끄고 검증하기 위해 하위호환 토글로
-분리했다 — 예전엔 raw HI 비용 가중치가 스위치 없이 항상 켜져 있었다(프로젝트 최초
-커밋부터, git log -S"cost_vec" 확인).
+  2026-12-06 R9: HI 카테고리 비용 가중 L0, SOH 구간 가중 MSE, HL-Gauss 손실을 제거했다
+  (셋 다 기본값이 꺼져 있던 실험 토글. 옛 run 설정은 utils/legacy_config.py가 검사).
 
 l0_norm_constant (docs/260915_RESULTS.md — L0 정규화 상수 confound 분리):
-_l0_penalty가 시나리오별 페널티 합을 model.n_scenarios(라벨ON=6, 라벨OFF=2)로
-나누는 게 기본 동작 — 같은 lambda_l0라도 게이트 1개가 느끼는 실효 희소성
-압력이 조건마다 다르다(6분의 1 vs 2분의 1). None(기본)이면 기존과 100% 동일
-동작(n_scenarios로 나눔); 정수를 주면 n_scenarios 대신 그 고정값으로 나눠서,
-라벨ON/OFF 조건 간 이 정규화 강도를 동일하게 맞춘 대조군을 만들 수 있다.
+None(기본)이면 게이트별 페널티 합을 model.n_scenarios(noscen = 2)로 나누고, 정수를 주면
+그 고정값으로 나눈다.
 """
 
 from __future__ import annotations
@@ -31,48 +21,13 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from utils.hi_schema import get_hi_cost_vector
-
 
 class SCRLoss(nn.Module):
 
-    def __init__(
-        self,
-        lambda_l0: float = 0.01,
-        l0_norm_constant: int | None = None,
-        hi_cost_weighted: bool = False,
-        soh_bin_edges: list[float] | None = None,
-        soh_bin_weights: list[float] | None = None,
-        hl_edges: torch.Tensor | None = None,
-        hl_sigma: float | None = None,
-        hl_scale: float = 1.0,
-    ):
+    def __init__(self, lambda_l0: float = 0.01, l0_norm_constant: int | None = None):
         super().__init__()
         self.lambda_l0 = lambda_l0
-        self.l0_norm_constant = l0_norm_constant  # None(기본)이면 n_scenarios로 나눔(기존과 동일)
-        self.hi_cost_weighted = hi_cost_weighted  # False(기본, 2026-09-19부터) → 균일 비용 1.0
-        costs = get_hi_cost_vector("dis_hi")
-        self.register_buffer("cost_vec", torch.tensor(costs, dtype=torch.float32))
-
-        # 2026-11-06: SOH 구간 가중 MSE — 낮은 SOH 구간 과대예측(샘플 부족) 대응.
-        # edges가 None이면 기존 F.mse_loss와 100% 동일. weights는 len(edges)+1개.
-        self.soh_bin_weighted = soh_bin_edges is not None
-        if self.soh_bin_weighted:
-            if len(soh_bin_weights) != len(soh_bin_edges) + 1:
-                raise ValueError("soh_bin_weights 길이는 len(soh_bin_edges)+1이어야 합니다")
-            self.register_buffer("soh_bin_edges", torch.tensor(soh_bin_edges, dtype=torch.float32))
-            self.register_buffer("soh_bin_weights", torch.tensor(soh_bin_weights, dtype=torch.float32))
-
-        # 2026-11-07: HL-Gauss 회귀 손실(Imani & White, ICML 2018; Farebrother et al., ICML 2024).
-        # 정답 y를 N(y, sigma^2)로 퍼뜨려 각 칸 [e_i, e_{i+1})에 들어가는 확률을 정답 분포로
-        # 쓰고 칸별 logit(outputs["cap_logits"])과의 교차 엔트로피를 hl_scale배 해서 MSE 대신
-        # 쓴다. hl_scale은 게이트가 받는 회귀 손실 대 L0 기울기 비를 MSE 때와 맞추는
-        # 배율. 반환 dict의 "mse"는 로그용 실제 MSE(기울기 없음)로 유지한다.
-        self.hl_gauss = hl_edges is not None
-        if self.hl_gauss:
-            self.register_buffer("hl_edges", hl_edges.float().clone())
-            self.hl_sigma = float(hl_sigma)
-            self.hl_scale = float(hl_scale)
+        self.l0_norm_constant = l0_norm_constant  # None(기본)이면 n_scenarios로 나눔
 
     def forward(
         self,
@@ -80,46 +35,15 @@ class SCRLoss(nn.Module):
         batch: dict[str, torch.Tensor],
         model: nn.Module,
     ) -> dict[str, torch.Tensor]:
-        cap_pred = outputs["cap_pred"]
-        target   = batch["target"]
-
-        w = None
-        if self.soh_bin_weighted:
-            w = self.soh_bin_weights[torch.bucketize(target, self.soh_bin_edges, right=True)]
-        if self.hl_gauss:
-            reg = self.hl_scale * self._hl_gauss_ce(outputs["cap_logits"], target, w)
-            mse = F.mse_loss(cap_pred.detach(), target)
-        else:
-            mse = (w * (cap_pred - target) ** 2).mean() if w is not None else F.mse_loss(cap_pred, target)
-            reg = mse
-        l0  = self._l0_penalty(model)
-
-        total = reg + self.lambda_l0 * l0
+        mse = F.mse_loss(outputs["cap_pred"], batch["target"])
+        l0 = self._l0_penalty(model)
+        total = mse + self.lambda_l0 * l0
         return {"total": total, "mse": mse, "l0": l0}
 
-    def _hl_gauss_ce(self, logits: torch.Tensor, target: torch.Tensor, w: torch.Tensor | None) -> torch.Tensor:
-        """칸별 정답 확률 = N(target, sigma^2)의 CDF 차분을 칸 범위 안에서 다시 정규화한 값."""
-        z = (self.hl_edges.unsqueeze(0) - target.unsqueeze(1)) / (self.hl_sigma * 2 ** 0.5)
-        cdf = 0.5 * (1 + torch.erf(z))                                # (B, n_bins+1)
-        probs = (cdf[:, 1:] - cdf[:, :-1]) / (cdf[:, -1:] - cdf[:, :1]).clamp(min=1e-12)
-        ce = -(probs * F.log_softmax(logits, dim=1)).sum(dim=1)      # (B,)
-        return (w * ce).mean() if w is not None else ce.mean()
-
-    def _raw_hi_penalty(
-        self, model: nn.Module, eff_cost_vec: torch.Tensor, device: torch.device,
-    ) -> torch.Tensor:
-        """raw HI L0 페널티 — 방향 게이트 확률 합 ÷ 정규화 상수(None이면 게이트 수)."""
-        raw_penalty = torch.zeros(1, device=device)
-        for gate in model.scen_gates:
-            p_scen = gate.gate_prob()
-            raw_penalty = raw_penalty + (eff_cost_vec * p_scen).sum()
-        norm = self.l0_norm_constant if self.l0_norm_constant is not None else model.n_scenarios
-        return raw_penalty / norm
-
     def _l0_penalty(self, model: nn.Module) -> torch.Tensor:
-        """L0 penalty = 방향 게이트 raw HI 몫(_raw_hi_penalty)."""
-        device = self.cost_vec.device
-        eff_cost_vec = self.cost_vec if self.hi_cost_weighted else torch.ones_like(self.cost_vec)
-
-        penalty = self._raw_hi_penalty(model, eff_cost_vec, device)
-        return penalty.squeeze()
+        """L0 penalty — 방향 게이트 확률 합 ÷ 정규화 상수(None이면 게이트 수)."""
+        penalty = torch.zeros(1, device=model.scen_gates[0].log_alpha.device)
+        for gate in model.scen_gates:
+            penalty = penalty + gate.gate_prob().sum()
+        norm = self.l0_norm_constant if self.l0_norm_constant is not None else model.n_scenarios
+        return (penalty / norm).squeeze()

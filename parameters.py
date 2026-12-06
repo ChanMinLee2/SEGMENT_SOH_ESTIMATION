@@ -31,32 +31,8 @@ FIXED_CANONICAL_DATASETS = ["MIT", "HUST"]  # Step 5~6에서 실제 로드할 �
 # ── 학습(Step 5) ─────────────────────────────────────────────────────────
 ACTIVE_MAX_EPOCHS = None                # 최대 학습 에폭. None=yaml 기본값(500)
 ACTIVE_PATIENCE = None                  # 조기종료 patience(에폭 수). None=60
-ACTIVE_CKPT_SELECT_RULE = "tiebreak"    # 체크포인트 선택 규칙 — "legacy": val 개선(≥ε) 또는 sat이
-                                         # 조금이라도 낮으면 선택하고 best_val을 그 값으로 덮어씀(1029_0347 등
-                                         # 기존 run) | "tiebreak": val 개선(≥ε)이면 선택, sat은 val이 ε 이내
-                                         # 동률일 때만 tie-break, best_val은 최솟값만 유지(2026-11-05)
-ACTIVE_SOH_BIN_WEIGHT_EDGES = None      # SOH 구간 가중 MSE의 구간 경계(예: (0.85, 0.90, 0.95)). None=비활성
-                                         # (기존 MSE와 동일). 가중치는 train 타깃의 구간별 샘플 수에 반비례,
-                                         # train 평균 가중치=1로 정규화(2026-11-06). val/ckpt 선택은 가중 없음
-FIXED_SOH_BIN_WEIGHT_POWER = 1.0        # 가중치 = (1/구간 샘플 수)^power. 1.0=완전 역빈도, 0.5=완화
-ACTIVE_REG_LOSS = "mse"                 # 회귀 손실 — "mse"(기존) | "hl_gauss"(2026-11-07, 칸별 분포 교차
-                                         # 엔트로피, 예측은 기댓값. transformer 헤드 전용)
-ACTIVE_HL_LOSS_SCALE = 0.03             # hl_gauss 손실 배율 κ — 게이트가 받는 회귀 대 L0/분류 기울기 비 조정용
-FIXED_HL_BIN_WIDTH = 0.005              # hl_gauss 칸 폭(SOH 단위)
-FIXED_HL_SIGMA_RATIO = 0.75             # hl_gauss 정답 분포 sigma = 칸 폭 × 이 값(원 논문 권장 0.75)
-FIXED_HL_RANGE_MARGIN = (0.05, 0.03)    # 칸 범위 = [train 최소 SOH − 앞값, train 최대 SOH + 뒷값]
 ACTIVE_BATCH_SIZE = None               # 배치 크기. None=yaml 기본값(2048)
-ACTIVE_HI_COST_WEIGHTED_L0 = False      # L0 페널티에 HI 카테고리별 비용 가중 적용 여부
 ACTIVE_LAMBDA_L0_OVERRIDE = 0.000237    # L0 페널티 가중치 고정값. None=yaml/auto 계산
-ACTIVE_SOC_REF_TO_REGRESSION = False    # True면 cap_head(회귀) 입력에 q_ref(참조용량,
-                                         # q_frac 분모로 쓰인 z-scored 값) 스칼라 1칸을
-                                         # 추가 — "회귀기가 SOC 참조값을 직접 보면 어떻게
-                                         # 되는가" 실험용 토글. mlp/resnet_tab만 지원
-                                         # (model_lib/models/cap_heads.py 가드 참고).
-                                         # q_ref는 Step4 산출물에 새로 추가된 컬럼이라
-                                         # True로 켜서 처음 돌릴 땐 그 axis가 q_ref를
-                                         # 포함해 추출됐는지 확인할 것(구 pkl은 0.0 폴백 —
-                                         # 조용히 무의미한 상수를 넣고 도는 것 방지).
 
 # ── N_HI 토글(raw HI leakage 제외 범위) ──────────────────────────────────
 ACTIVE_N_HI = 63                        # raw HI 개수 — 63(leak 전부 제외) |
@@ -69,7 +45,7 @@ N_HI_TO_ENV = {
 }
 
 # ── 태그/경로 ────────────────────────────────────────────────────────────
-ACTIVE_P1_TAG = "hi63_scen_trm_union_nowarm_tiebreak_l0-2e-4_n2-20"  # 산출물 파일명에 붙는 실행 태그
+ACTIVE_P1_TAG = "hi63_noscen_dir_trm_l0-2.37e-4_n2-20_k6"  # 산출물 파일명에 붙는 실행 태그
 ACTIVE_REP_CELLS = None                 # 대표 셀 목록. None=데이터셋별 5개 자동 선정
 
 # ── 축 설정(Step 4~6 공통, q_frac_ref) — 이 딕셔너리가 유일한 소스 ──────────
@@ -128,11 +104,9 @@ FIXED_BETA_MIN = None                   # L0 게이트 온도(temperature) 최�
                                          # None=train.py 기본 0.1
 FIXED_L0_WARMUP_EPOCHS_OVERRIDE = None  # L0 페널티 warmup 에폭 수 오버라이드.
                                          # None=yaml 값 사용
-FIXED_L0_NORM_CONSTANT = None           # L0 페널티 정규화 상수. None=n_scenarios로 나눔(2026-12-04 기본: noscen 게이트 2개 평균)
-                                         # (scen=6, noscen=2 — 같은 lambda_l0라도 게이트당
-                                         # 실효 압력이 3배 차이남). 지금 noscen 대조군을
-                                         # scen(n_scenarios=6)과 동일 압력으로 맞추려고 6
-                                         # 고정 — 비교 끝나면 None으로 되돌릴 것.
+FIXED_L0_NORM_CONSTANT = None           # L0 페널티 정규화 상수. None=n_scenarios(방향 게이트 2개)로 나눔.
+                                         # 정수를 주면 그 값으로 나눈다(옛 6-게이트 run과 게이트당 압력을
+                                         # 맞춰 비교할 때만 사용)
 FIXED_VAL_RMSE_EPSILON = 0.00005        # 체크포인트 선택 시 val_rmse 개선 판정 최소폭
 FIXED_DEVICE = None                     # 연산 장치. None=auto(cuda 우선) — Step 5/6 공용
 FIXED_SCEN_K_COUNT = None               # 시나리오별 회귀 게이트 top-k 오버라이드.
@@ -183,11 +157,10 @@ P1_MODEL_CONFIG: dict = {
         "resnet_d_hidden_factor": 2.0,
         "regression_model": "transformer",       # 회귀 헤드 종류: mlp|transformer|i_transformer|resnet_tab
         "mlp_hidden_dims": [128, 64],
-        "soc_ref_to_regression": ACTIVE_SOC_REF_TO_REGRESSION,  # True면 cap_head 입력에 q_ref 1칸 추가(mlp/resnet_tab만 지원)
     },
     "loss": {
         "lambda_l0": 0,               # L0 희소화 페널티 가중치(기본값 — 보통 ACTIVE_LAMBDA_L0_OVERRIDE로 덮어씀)
-        "lambda_l0_schedule": "delayed_warmup",  # none|delayed_warmup|exp_ramp|cyclic
+        "lambda_l0_schedule": "delayed_warmup",  # none|delayed_warmup
         "lambda_l0_warmup_epochs": 50,
         "lambda_l0_ramp_epochs": 100,
     },

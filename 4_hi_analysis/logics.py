@@ -66,11 +66,6 @@ def build_hi_groups(seg_names: list) -> tuple:
     return groups, list(labels.keys()), labels
 
 
-# 구 이름(_build_hi_groups) — tools/profile_hi_timing.py, tools/seg_corr_analysis.py가
-# `from hi_correlation import _build_hi_groups`로 이 함수를 참조하므로 이름을 유지한다.
-_build_hi_groups = build_hi_groups
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 # 카테고리 D: 형태학적 거리 헬퍼 (top-level — multiprocessing 호환)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -199,9 +194,8 @@ def _extract_segment_rows(rec_iter, spec_names: list, dataset: str, cell_id: str
             "zone": _rec.meta.get("zone"),
             "q_frac_lo": _rec.meta.get("q_frac_lo"),
             "q_frac_hi": _rec.meta.get("q_frac_hi"),
-            # 2026-10-20: ACTIVE_SOC_REF_TO_REGRESSION 실험용 — q_frac의 분모로 쓰인
-            # (노이즈 낀) 참조용량 절대값(Ah). common/scenario/q_frac_ref.py::_extract의 q_tot
-            # 그대로(ref_lag/노이즈/재보정까지 반영된 값).
+            # q_frac의 분모로 쓰인 (노이즈 낀) 참조용량 절대값(Ah) — 기록·진단용(모델 입력 아님).
+            # common/scenario/q_frac_ref.py::_extract의 q_tot 그대로(ref_lag/노이즈/재보정 반영).
             "q_ref": _rec.meta.get("q_ref"),
         }
         _srow.update(_strip_seg_suffix(_seg_stat(vs, ims, dts, qcs, seg), seg))

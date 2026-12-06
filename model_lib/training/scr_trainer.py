@@ -12,8 +12,6 @@ SCR Trainer.
 
 from __future__ import annotations
 
-import math
-
 
 # ---------------------------------------------------------------------------
 # lambda_l0 스케줄러
@@ -26,8 +24,7 @@ class L0LambdaScheduler:
     schedule 옵션:
       none           : 매 에폭 target 고정 (기존 동작)
       delayed_warmup : 처음 warmup_epochs 동안 0, 이후 ramp_epochs에 걸쳐 선형 증가
-      exp_ramp       : 0 → target을 제곱 커브로 증가 (total_epochs 기준)
-      cyclic         : 0 ↔ target 코사인 사이클 반복 (cycle_epochs 주기)
+    (2026-12-06 R9: 제곱 램프·코사인 반복 일정 제거)
     """
 
     def __init__(self, target: float, loss_cfg: dict, total_epochs: int):
@@ -35,7 +32,6 @@ class L0LambdaScheduler:
         self.schedule     = loss_cfg.get("lambda_l0_schedule", "none")
         self.warmup_ep    = loss_cfg.get("lambda_l0_warmup_epochs", 50)
         self.ramp_ep      = loss_cfg.get("lambda_l0_ramp_epochs",   50)
-        self.cycle_ep     = loss_cfg.get("lambda_l0_cycle_epochs",  100)
         self.total_epochs = total_epochs
 
     def get(self, epoch: int) -> float:
@@ -50,12 +46,4 @@ class L0LambdaScheduler:
             progress = (epoch - self.warmup_ep) / max(self.ramp_ep, 1)
             return t * min(progress, 1.0)
 
-        if self.schedule == "exp_ramp":
-            progress = epoch / max(self.total_epochs - 1, 1)
-            return t * (progress ** 2)
-
-        if self.schedule == "cyclic":
-            phase = (epoch % self.cycle_ep) / self.cycle_ep
-            return t * 0.5 * (1.0 - math.cos(math.pi * phase))
-
-        return t  # fallback
+        raise ValueError(f"lambda_l0_schedule은 'none' | 'delayed_warmup' (받은 값: {self.schedule!r})")

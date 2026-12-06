@@ -36,7 +36,7 @@ STAGE0_RUNS = [
 TJU_RUN = STAGE0_RUNS[2]
 CHECK_TAG = "zzcheck"
 
-STAGES = ["R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8"]
+STAGES = ["R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9"]
 
 
 def stage_idx(stage: str) -> int:
@@ -80,10 +80,6 @@ ACTIVE_PATIENCE = None
 ACTIVE_BATCH_SIZE = None
 ACTIVE_N_HI = 63
 ACTIVE_REP_CELLS = None
-ACTIVE_CKPT_SELECT_RULE = "tiebreak"
-ACTIVE_REG_LOSS = "mse"
-ACTIVE_SOH_BIN_WEIGHT_EDGES = None
-ACTIVE_HI_COST_WEIGHTED_L0 = False
 ACTIVE_WARMSTART_BRANCH_EPOCH = None
 FIXED_L0_NORM_CONSTANT = None
 FIXED_L0_WARMUP_EPOCHS_OVERRIDE = 2
@@ -97,7 +93,6 @@ P1_MODEL_CONFIG["loss"]["lambda_l0_ramp_epochs"] = 3
 P1_MODEL_CONFIG["training"]["lr"] = 0.03          # 14에폭 안에 게이트 일부가 닫히도록(열린 HI 39·42개)
 P1_MODEL_CONFIG["training"]["warmup_epochs"] = 1
 P1_MODEL_CONFIG["model"]["regression_model"] = "transformer"
-P1_MODEL_CONFIG["model"]["soc_ref_to_regression"] = False
 '''
     dst_dir.mkdir(parents=True, exist_ok=True)
     out = dst_dir / "parameters.py"

@@ -78,7 +78,12 @@ def synth_batch(spec, B: int = 96) -> dict:
     }
 
 
-def variants(base_cfg: dict) -> dict:
+# R9에서 지운 기능(q_ref 입력·HL-Gauss·비용 가중 L0/SOH 구간 가중)을 쓰는 변형 — R9부터 만들지 않는다
+# (check_removal.py STAGE_SPEC["R9"]["variants_gone"]과 같은 목록).
+_GONE_R9 = {"mlp_socref", "transformer_hl", "transformer_lossopts"}
+
+
+def variants(base_cfg: dict, stage: str = "R0") -> dict:
     m = base_cfg["model"]
     out = {}
 
@@ -100,13 +105,15 @@ def variants(base_cfg: dict) -> dict:
     v("transformer_lossopts", loss_kw=dict(l0_norm_constant=6, hi_cost_weighted=True,
                                            soh_bin_edges=[0.85, 0.9, 0.95],
                                            soh_bin_weights=[2.0, 1.5, 1.0, 0.5]))
+    if L.stage_idx(stage) >= 9:
+        out = {k: v for k, v in out.items() if k not in _GONE_R9}
     return out
 
 
-def unit_probe(base_cfg: dict, spec) -> dict:
+def unit_probe(base_cfg: dict, spec, stage: str = "R0") -> dict:
     res = {}
     batch = synth_batch(spec)
-    for name, (mc, loss_kw) in variants(base_cfg).items():
+    for name, (mc, loss_kw) in variants(base_cfg, stage).items():
         torch.manual_seed(0)
         model = build_model(mc, spec)
         if mc.get("reg_loss") == "hl_gauss":
@@ -177,7 +184,7 @@ def ckpt_probe() -> dict:
     return res
 
 
-def legacy_probe(base_cfg: dict, spec) -> dict:
+def legacy_probe(base_cfg: dict, spec, stage: str = "R0") -> dict:
     """옛 설정 거부(U5). R1 이후에는 오류가 나야 정상, R0에서는 정보용."""
     res = {}
     cases = {
@@ -186,6 +193,9 @@ def legacy_probe(base_cfg: dict, spec) -> dict:
         "union": dict(probe_union_into_scen=True, drop_probe_from_regression=False),
         "l0_separate": dict(l0_separate=True),
     }
+    if L.stage_idx(stage) >= 9:   # R9에서 지운 모델 토글을 켠 옛 설정
+        cases["soc_ref"] = dict(regression_model="mlp", soc_ref_to_regression=True)
+        cases["hl_gauss"] = dict(reg_loss="hl_gauss", hl_min=0.70, hl_max=1.05, hl_n_bins=70)
     for name, upd in cases.items():
         mc = copy.deepcopy(base_cfg["model"])
         mc.update(upd)
@@ -199,13 +209,14 @@ def legacy_probe(base_cfg: dict, spec) -> dict:
 
 def main() -> None:
     out_path = Path(sys.argv[1])
+    stage = sys.argv[2] if len(sys.argv) > 2 else "R0"
     base_cfg = yaml.safe_load((L.STAGE0_BASE / L.TJU_RUN / "config.yaml").read_text(encoding="utf-8"))
     spec = _spec(base_cfg)
     result = {
         "n_hi": N_HI,
-        "unit": unit_probe(base_cfg, spec),
+        "unit": unit_probe(base_cfg, spec, stage),
         "ckpt": ckpt_probe(),
-        "legacy": legacy_probe(base_cfg, spec),
+        "legacy": legacy_probe(base_cfg, spec, stage),
     }
     out_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(result, out_path)

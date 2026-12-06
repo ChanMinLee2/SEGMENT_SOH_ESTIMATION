@@ -10,6 +10,11 @@ from __future__ import annotations
 
 _ANY = object()   # 값과 무관하게 무시(현재 동작에 영향 없는 키)
 
+
+class _OneOf(tuple):
+    """값이 이 중 하나면 통과."""
+
+
 # section -> {key: noscen 의미의 값 | _ANY}
 _MODEL_KEYS = {
     "direction_gate_only": True,           # 방향 게이트만 — 유일한 동작
@@ -19,10 +24,14 @@ _MODEL_KEYS = {
     "d_probe": _ANY,                       # 분류 헤드 폭 — 헤드가 없으므로 무관
     "scen_head_embed": False,              # 시나리오별 회귀 헤드 투영(R7에서 제거)
     "with_raw_cnn": False,                 # 원시 곡선 CNN 입력(R8에서 제거)
+    "soc_ref_to_regression": False,        # q_ref 회귀 입력(R9에서 제거)
+    "reg_loss": "mse",                     # HL-Gauss 손실(R9에서 제거)
 }
 _LOSS_KEYS = {
     "lambda_scen": 0,                      # 분류 CE 가중치
     "lambda_l0_auto": _ANY,                # 분류용 게이트 개수(m)에 의존하던 자동 λ — 무시
+    "lambda_l0_schedule": _OneOf(("none", "delayed_warmup")),   # exp_ramp·cyclic은 R9에서 제거
+    "lambda_l0_cycle_epochs": _ANY,        # cyclic 전용 — 무시
 }
 _FALSY = object()  # None·""·False처럼 "안 씀"이면 통과
 # p1v2_summary.json 최상위 키
@@ -34,6 +43,11 @@ _SUMMARY_KEYS = {
     "synergy_groups_json": _FALSY,         # 시너지 그룹 게이트(R3에서 제거)
     "interaction_json": _FALSY,            # 상호작용 검정 기반 공유 게이트(R4에서 제거)
     "warmstart_branch_epoch": _FALSY,      # 공유 게이트 웜스타트 후 분기(R7에서 제거)
+    "hi_cost_weighted_l0": _FALSY,         # HI 카테고리 비용 가중 L0(R9에서 제거)
+    "soh_bin_edges": _FALSY,               # SOH 구간 가중 MSE(R9에서 제거)
+    "soh_bin_power": _ANY,
+    "reg_loss": "mse",                     # HL-Gauss 손실(R9에서 제거)
+    "ckpt_select_rule": "tiebreak",        # legacy 체크포인트 규칙(R9에서 제거)
 }
 
 
@@ -49,6 +63,9 @@ def _bad(section: dict | None, rules: dict, where: str) -> list[str]:
         if want is _FALSY:
             if section[k]:
                 out.append(f"{where}{k}={section[k]!r}(현재 코드는 미사용만 지원)")
+        elif isinstance(want, _OneOf):
+            if section[k] not in want:
+                out.append(f"{where}{k}={section[k]!r}(현재 코드는 {list(want)}만 지원)")
         elif section[k] != want:
             out.append(f"{where}{k}={section[k]!r}(현재 코드는 {want!r}만 지원)")
     return out
@@ -56,7 +73,7 @@ def _bad(section: dict | None, rules: dict, where: str) -> list[str]:
 
 def _raise(bad: list[str], what: str) -> None:
     if bad:
-        raise LegacyRunError(f"시나리오/분류기/커널/시너지/공유 게이트/웜스타트 레거시 {what}: " + "; ".join(bad)
+        raise LegacyRunError(f"시나리오/분류기/커널/시너지/공유 게이트/웜스타트/제거된 실험 토글 레거시 {what}: " + "; ".join(bad)
                              + " — 이 설정은 현재 코드로 재현할 수 없습니다.")
 
 

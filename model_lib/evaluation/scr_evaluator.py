@@ -2,7 +2,7 @@
 SCR Evaluator.
 
 figures/scatter_*.png, capacity_curve_*.png는 이 모듈의 _plot_scatter/_plot_capacity_curves를
-6_eval/test.py가 호출해 생성한다. metrics/metrics.json, routing/, predictions/ 산출물은
+6_eval/test.py가 호출해 생성한다. metrics/metrics.json, predictions/ 산출물은
 test.py가 직접 쓴다.
 
 평가는 정답 방향(direction → 방향 게이트)으로 라우팅하는 oracle 하나다. metrics.json의 키

@@ -119,14 +119,14 @@ def _fmt_time(sec: float) -> str:
 
 
 def _latest_p1v2_run_dir() -> Path | None:
-    """p1v2_runs/ 중 가장 최근에 수정된 디렉터리 — Step 9을 --run-dir 없이 단독
-    실행했는데 run_dir(p1-tag+seed 폴더)에 체크포인트가 없을 때의 최후 fallback.
+    """p1v2_runs/ 중 config.yaml이 있는(학습이 시작된) 가장 최근 run 디렉터리 — Step 6을
+    단독 실행했을 때의 평가 대상 fallback. config.yaml이 없는 폴더(스윕 기록 폴더, 빈 폴더)는 건너뛴다.
     새 위치(P1V2_RUNS_DIR)와 재배치 이전 기존 run이 남아있는 구 위치
     (LEGACY_P1V2_RUNS_DIR) 둘 다 뒤져서 더 최근 것을 고른다(2026-09-23 재배치 직후
     당분간은 구 위치에 더 최근 run이 있을 수 있음)."""
     all_dirs = [
         d for base in (P1V2_RUNS_DIR, LEGACY_P1V2_RUNS_DIR) if base.exists()
-        for d in base.iterdir() if d.is_dir()
+        for d in base.iterdir() if d.is_dir() and (d / "config.yaml").exists()
     ]
     if not all_dirs:
         return None
@@ -219,7 +219,6 @@ def main():
     # 직접 실행할 것 — 그쪽은 자기 CLI를 그대로 유지한다.
     workers = min(P.ACTIVE_WORKERS, os.cpu_count() or 1)
     force_extract = P.ACTIVE_FORCE_EXTRACT
-    hi_cost_weighted_l0 = P.ACTIVE_HI_COST_WEIGHTED_L0
     n_hi = P.ACTIVE_N_HI
     p1_tag = P.ACTIVE_P1_TAG
     axis_config = json.dumps(P.ACTIVE_AXIS_CONFIG)
@@ -243,7 +242,9 @@ def main():
     _seed = seed if seed is not None else P.FIXED_DEFAULT_SEED
     run_ts = datetime.now().strftime("%m%d_%H%M")
     run_dir = _run_dir_for(run_ts, p1_tag, _seed)
-    if any(s[0] in (5, 6) for s in selected):
+    # 새 폴더는 학습(Step 5)이 있을 때만 만든다 — Step 6만 돌리면 만들지 않아야 아래 fallback이
+    # 방금 만든 빈 폴더를 "가장 최근 run"으로 고르지 않는다(2026-12-06 R9 수정).
+    if any(s[0] == 5 for s in selected):
         run_dir.mkdir(parents=True, exist_ok=True)
 
     print("\n" + "="*60)
@@ -251,13 +252,12 @@ def main():
     print("="*60)
     print(f"  스텝 범위   : {args.from_step} → {to_step}")
     print(f"  병렬 워커   : {workers}  (데이터 스텝 전용)")
-    if any(s[0] in (5, 6) for s in selected):
+    if any(s[0] == 5 for s in selected):
         print(f"  실험 폴더   : {run_dir}")
     if any(s[0] == 5 for s in selected):
         print(f"  Phase1 설정 : parameters.py: P1_MODEL_CONFIG  (Step 5, train.py)")
         print(f"  Phase1 tag  : {p1_tag}")
         print(f"  n-hi        : {n_hi}")
-        print(f"  hi-cost-weighted-l0: {hi_cost_weighted_l0}")
         if lambda_l0_override is not None:
             print(f"  lambda-l0   : {lambda_l0_override} (고정)")
     if axis_config:

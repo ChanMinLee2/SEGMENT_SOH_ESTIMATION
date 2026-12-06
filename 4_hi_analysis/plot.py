@@ -32,7 +32,7 @@ DATASET_COLORS(데이터셋별 플롯 스타일)는 재빌드 대상이 아니�
 흡수하기 시작했다(1단계 — plot_cell_cycles.py/plot_cycle_segments.py/
 plot_all_mit_cells.py, 총 3개 삭제). 각자 한국어 폰트 폴백·데이터셋 경로 딕셔너리를
 따로 들고 있던 걸 이 파일 하나로 합쳤다(tools/seg_diagnose.py는 흡수하지 않고 2026-12-05
-R7에서 삭제 — 존·시나리오 진단 도구였다). 규칙(seg_corr_analysis.py를 흡수할 때도 동일하게 적용할 것):
+R7에서 삭제 — 존·시나리오 진단 도구였다). 규칙(다른 도구를 흡수할 때도 동일하게 적용할 것):
   - 모든 플롯 함수(최상위든 서브패널 헬퍼든)는 `_plot_step4_`로 시작 — 이름만
     보고 "Step4 진단 플롯이고 뭘 그리는지" 알 수 있게. 호출 depth는 최대
     2단계(예: 데이터셋 전체 셀 오버레이 → 셀 하나 오버레이).
@@ -126,9 +126,8 @@ CYCLE_RANK_CMAP = "RdYlGn_r"  # 사이클 진행(초기=초록→말기=빨강) 
 # 계산은 계속 병렬). 2026-10-01, 실측으로 레이스(RendererAgg 에러) 확인 후 추가.
 _STEP4_PLOT_LOCK = threading.Lock()
 
-# SOC-zone 배경 밴드 색상(plot_cycle_segments.py 전용) — constants.py의
-# CHG_SEGS/DIS_SEGS(세그먼트 *이름* 리스트, q_frac_ref 6-시나리오)와 이름이
-# 겹쳐서 혼동하지 않도록 STEP4_ 접두사를 붙인다. 옛 3구간(0~40/40~70/70~100%)
+# SOC-zone 배경 밴드 색상(plot_cycle_segments.py 전용) — STEP4_ 접두사는 다른 세그먼트
+# 이름 목록과 혼동하지 않기 위한 것. 옛 3구간(0~40/40~70/70~100%)
 # 스킴 — 지금 파이프라인의 정식 q_frac_ref 6-시나리오와는 별개(이 진단 플롯
 # 전용 간이 구간).
 _STEP4_SEG_BOUNDS = [0.0, 0.4, 0.7, 1.0]
@@ -365,14 +364,18 @@ _CHG_SHADES = ["#FAD7A0", "#F0A500", "#E67E22", "#CA6F1E", "#7D3C98",
 def _compute_step4_plain_label(key: str) -> str:
     """HI 컬럼 이름에서 직관적인 스네이크 표기 라벨 추출.
 
-    stat_v_mean_cw_dis_hi → v_mean_cw
-    lfp_inflect_v_chg_lo  → inflect_v
+    stat_v_mean_cw_dis → v_mean_cw
+    lfp_inflect_v_chg  → inflect_v
+    (2026-12-06 R9: 세그먼트 접미사가 옛 2단어(_dis_hi)에서 방향 1단어(_dis)로 바뀌었는데
+    rsplit("_", 2)를 그대로 써서 v_mean_cw → v_mean처럼 HI 이름 끝 단어가 잘리던 버그 수정)
     """
     for prefix in _CAT_PREFIXES:
         if key.startswith(prefix):
             without_prefix = key[len(prefix):]
-            parts = without_prefix.rsplit("_", 2)
-            return parts[0] if len(parts) == 3 else without_prefix
+            for sfx in ("_chg", "_dis"):
+                if without_prefix.endswith(sfx):
+                    return without_prefix[: -len(sfx)]
+            return without_prefix
     return key
 
 

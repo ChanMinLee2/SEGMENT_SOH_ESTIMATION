@@ -6,11 +6,8 @@ Spearman 상관계수를 계산·시각화 — run_pipeline.py Step 4.
 
 2026-09-29: main/plot/logics/constants 4파일 분리 — 이 파일은 진입점(main())만
 갖는다. 값은 constants.py, 실행 로직(추출/상관분석/결과 저장)은 logics.py, 그림은
-plot.py 소유. hi_compute.py(HI 계산 레지스트리, 여러 tools/ 스크립트가 공유하는
-독립 모듈이라 이 스텝 전용 로직이 아님)는 tools/hi_compute.py로 이동했다.
-tools/ 스크립트(profile_hi_timing.py 등)가 `from hi_correlation import X` 식으로
-여러 이름을 참조하므로, 이 파일은 그 이름들을 constants.py/logics.py/
-tools.hi_compute에서 재수출한다(아래 import 블록).
+plot.py 소유. HI 계산 레지스트리는 tools/hi_compute.py에 있다(2026-12-06 R9: 이 파일이
+옛 tools/ 스크립트용으로 하던 재수출은 그 스크립트들과 함께 지웠다).
 
 main()이 logics.py 함수를 호출하는 순서(아래 번호는 main() 본문의 동일 번호
 주석과 대응 — 흐름만 훑고 싶으면 이 목록 + main()의 번호 주석만 보면 된다):
@@ -66,10 +63,10 @@ FIXED_SEG_AXIS/ACTIVE_AXIS_CONFIG)에서만 읽는다(run_pipeline.py도 동일�
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 HI 구조 (docs/NEW_HIS.md 참조)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  Segment (n_seg × 66): 통계 S01–S20 / 미분 D01–D20 / LFP L01–L20 / Morph M01–M06
+  Segment (방향 2개 × 슬롯 K개, 세그먼트마다 66개): 통계 S01–S20 / 미분 D01–D20 / LFP L01–L20 / Morph M01–M06
   (완전 사이클 Global HI, 옛 G01–G15는 2026-09-28부로 계산하지 않음 — 진단/시각화
   전용이었고 모델 학습 입력도 아니었다. git 히스토리에서 복원 가능.)
-  세그먼트 이름: 축마다 다름 (q_frac_ref: dis_hi/dis_mid/dis_lo/chg_lo/chg_mid/chg_hi)
+  세그먼트 이름: 방향 이름 chg/dis (슬롯 위치는 q_frac_lo/q_frac_hi 열)
   키 명명: stat_{k}_{seg} / diff_{k}_{seg} / lfp_{k}_{seg} / morph_{k}_{seg}
 """
 
@@ -82,20 +79,6 @@ import parameters as P
 import constants as C
 import logics as L
 import plot as PLOT
-
-# ── tools/ 스크립트 하위호환 재수출 (2026-09-29 분리 전과 동일하게 `from
-# hi_correlation import X`가 계속 동작해야 함 — profile_hi_timing.py/
-# seg_corr_analysis.py가 이 이름들을 참조) ────────────────────────────────────
-from constants import (  # noqa: F401
-    MIT_DIR, HUST_DIR, STAT_KEYS, DIFF_KEYS, LFP_KEYS, MORPH_KEYS,
-    ALL_SEGS, CHG_SEGS, DIS_SEGS, HI_LABELS, HI_GROUPS,
-)
-from logics import (  # noqa: F401
-    _build_hi_groups, _add_phase,
-)
-from tools.hi_compute import (  # noqa: F401
-    _seg_stat, _seg_diff, _seg_lfp, _seg_morph_curves, _peak_fwhm_asym,
-)
 
 from common.scenario import get_segmenter as _get_seg_hi
 

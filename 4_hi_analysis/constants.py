@@ -6,16 +6,10 @@ hi_correlation.py(Step 4)가 쓰는 순수 데이터 정의 — 경로, 데이�
 constants 4파일 분리 — 로직은 logics.py, 그림은 plot.py, main()은
 hi_correlation.py가 이 모듈을 값 소스로 참조).
 
-HI_GROUPS/HI_LABELS는 여기 아래에서 옛 6-구간 이름(dis_hi/dis_mid/dis_lo/chg_lo/chg_mid/
-chg_hi) 기준으로 한 번 빌드해두지만,
-hi_correlation.py::main()은 실행마다 logics.build_hi_groups()로 다시 빌드한 값을
-지역 변수로 써서 plot.py에 명시적으로 넘긴다(축 파라미터에 따라 세그먼트 이름이
-갈릴 수 있어 이 모듈의 초기값을 그대로 신뢰하면 안 됨) — 여기 있는 값은
-tools/ 스크립트가 `from hi_correlation import HI_GROUPS` 식으로 참조할 때 쓰는
-기본값 용도로만 남긴다.
+HI 그룹·라벨은 hi_correlation.py::main()이 실행마다 logics.build_hi_groups()로 만든다
+(2026-12-06 R9: 옛 6-구간 이름으로 미리 빌드해 두던 기본값은 그것을 읽던 tools/ 스크립트와 함께 삭제).
 """
 
-from collections import OrderedDict
 from pathlib import Path
 
 from data_directories import DATA_4_HI_ROOT, PKL_CACHE_ROOT
@@ -134,18 +128,6 @@ _MORPH_LABELS = {
     "vt_frec": "Fréchet(V-t)",   "vq_frec": "Fréchet(V-Q)",   "ve_frec": "Fréchet(V-E)",
 }
 
-DIS_SEGS = [
-    (0.0, 0.4, "dis_hi",  "dis_hi (SoC 60–100%)"),
-    (0.4, 0.7, "dis_mid", "dis_mid (SoC 30–60%)"),
-    (0.7, 1.0, "dis_lo",  "dis_lo (SoC 0–30%)"),
-]
-CHG_SEGS = [
-    (0.0, 0.4, "chg_lo",  "chg_lo (SoC 0–40%)"),
-    (0.4, 0.7, "chg_mid", "chg_mid (SoC 40–70%)"),
-    (0.7, 1.0, "chg_hi",  "chg_hi (SoC 70–100%)"),
-]
-ALL_SEGS = DIS_SEGS + CHG_SEGS
-
 # 세그먼트 HI 기본 이름 (접미사 제외) — 66개/구간 순서 고정
 _SEG_HI_BASES: list = (
     [f"stat_{k}"  for k in STAT_KEYS]  +
@@ -154,25 +136,3 @@ _SEG_HI_BASES: list = (
     [f"morph_{k}" for k in MORPH_KEYS]
 )
 
-# ── 전체 HI 키 / 레이블 / 그룹 초기값(q_frac_ref 표준 6-시나리오 기준) ─────────
-# hi_correlation.py::main()이 실행마다 logics.build_hi_groups()로 다시 빌드해
-# 지역 변수로 쓰므로, 여기 값은 tools/ 스크립트의 기본 참조용일 뿐이다.
-_HI_META: list = []
-for _, _, _seg, _ in ALL_SEGS:
-    for _k in STAT_KEYS:
-        _HI_META.append((f"stat_{_k}_{_seg}", _STAT_LABELS[_k]))
-    for _k in DIFF_KEYS:
-        _HI_META.append((f"diff_{_k}_{_seg}", _DIFF_LABELS[_k]))
-    for _k in LFP_KEYS:
-        _HI_META.append((f"lfp_{_k}_{_seg}", _LFP_LABELS[_k]))
-    for _k in MORPH_KEYS:
-        _HI_META.append((f"morph_{_k}_{_seg}", _MORPH_LABELS[_k]))
-
-HI_LABELS   = {k: lbl for k, lbl in _HI_META}
-
-HI_GROUPS: "OrderedDict[str, list[str]]" = OrderedDict()
-for _, _, _seg, _seg_lbl in ALL_SEGS:
-    HI_GROUPS[f"{_seg} — Stat"]  = [f"stat_{k}_{_seg}"  for k in STAT_KEYS]
-    HI_GROUPS[f"{_seg} — Diff"]  = [f"diff_{k}_{_seg}"  for k in DIFF_KEYS]
-    HI_GROUPS[f"{_seg} — LFP"]   = [f"lfp_{k}_{_seg}"   for k in LFP_KEYS]
-    HI_GROUPS[f"{_seg} — Morph"] = [f"morph_{k}_{_seg}" for k in MORPH_KEYS]

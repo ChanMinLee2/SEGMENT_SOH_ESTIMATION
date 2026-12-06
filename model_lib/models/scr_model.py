@@ -62,24 +62,10 @@ class SCRModel(nn.Module):
             raise ValueError("SCRModel(방향 게이트): " + "; ".join(bad))
         self._build_scen_gates()
 
-        # Capacity head — input: scen_x (N_HI) || direction (1)
-        # || cap_init (1) [|| q_ref (1)]. model_cfg["regression_model"]에 따라
-        # mlp/transformer/i_transformer/resnet_tab.
-        # soc_ref_to_regression(ACTIVE_SOC_REF_TO_REGRESSION, 2026-10-20): q_frac의 분모로
-        # 쓰인 참조용량(q_ref, z-scored)을 cap_head 입력에 스칼라 1칸 추가 — "회귀기가
-        # SOC 참조값을 직접 보면 어떻게 되는가"를 재는 실험용 토글(docs/validation/logics.md
-        # §7 연장 논의). True면 forward()에서 feat_parts에 batch["q_ref"]를 덧붙인다.
-        self.soc_ref_to_regression = bool((model_cfg or {}).get("soc_ref_to_regression", False))
+        # Capacity head — input: scen_x (N_HI) || direction (1) || cap_init (1).
+        # model_cfg["regression_model"]에 따라 mlp/transformer/i_transformer/resnet_tab.
+        # (2026-12-06 R9: 참조용량 q_ref 입력과 HL-Gauss 칸별 출력 제거)
         self.cap_head = build_cap_head(model_cfg or {}, d_head=d_head, dropout=dropout)
-        # HL-Gauss(2026-11-07, model_cfg reg_loss="hl_gauss"): cap_head가 [hl_min, hl_max]를
-        # hl_n_bins칸으로 나눈 칸별 logit을 내고, cap_pred는 softmax 기댓값(칸 중심 가중평균).
-        # 칸 경계는 config.yaml 값에서 결정적으로 다시 만들어지므로 state_dict에 넣지 않는다.
-        self.hl_gauss = (model_cfg or {}).get("reg_loss", "mse") == "hl_gauss"
-        if self.hl_gauss:
-            edges = torch.linspace(float(model_cfg["hl_min"]), float(model_cfg["hl_max"]),
-                                   int(model_cfg["hl_n_bins"]) + 1)
-            self.register_buffer("hl_edges", edges, persistent=False)
-            self.register_buffer("hl_centers", (edges[:-1] + edges[1:]) / 2, persistent=False)
 
     def _build_scen_gates(self) -> None:
         """방향(시나리오)별 게이트 (n_scenarios × N_HI)."""
@@ -121,12 +107,11 @@ class SCRModel(nn.Module):
     def forward(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         """
         batch keys: x_hi (B,N_HI), nan_mask (B,N_HI), direction (B,),
-                    scen_idx (B,), cap_init (B,) [, q_ref (B,)]
+                    scen_idx (B,), cap_init (B,)
 
         Returns:
           cap_pred : (B,)      SOH ratio prediction
           scen_z   : (B,N_HI)  direction gate activation values
-          (cap_logits — hl_gauss일 때만)
         """
         x         = batch["x_hi"]                           # (B, N_HI)
         nan_mask  = batch["nan_mask"]                       # (B, N_HI)
@@ -138,22 +123,10 @@ class SCRModel(nn.Module):
         # 방향 게이트 (MSE gradient only)
         scen_x, scen_z = self._apply_scen_gate(x, scen_idx) # (B, N_HI)
 
-        # Capacity head: scen_x + direction + cap_init [+ q_ref]
-        feat_parts = [scen_x, direction.unsqueeze(1), batch["cap_init"].unsqueeze(1)]
-        if self.soc_ref_to_regression:
-            feat_parts.append(batch["q_ref"].unsqueeze(1))
-        feat = torch.cat(feat_parts, dim=1)
-        cap_logits = None
-        if self.hl_gauss:
-            cap_logits = self.cap_head(feat)                 # (B, hl_n_bins)
-            cap_pred = torch.softmax(cap_logits, dim=1) @ self.hl_centers   # (B,) 기댓값
-        else:
-            cap_pred = self.cap_head(feat)                   # (B,)
-
-        out = {"cap_pred": cap_pred, "scen_z": scen_z}
-        if cap_logits is not None:
-            out["cap_logits"] = cap_logits
-        return out
+        # Capacity head: scen_x + direction + cap_init
+        feat = torch.cat([scen_x, direction.unsqueeze(1), batch["cap_init"].unsqueeze(1)], dim=1)
+        cap_pred = self.cap_head(feat)                       # (B,)
+        return {"cap_pred": cap_pred, "scen_z": scen_z}
 
     # ------------------------------------------------------------------
     # Inference helpers

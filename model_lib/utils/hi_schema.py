@@ -69,27 +69,11 @@ MORPH_KEYS: list[str] = [
     "vt_dtw", "vq_dtw", "ve_dtw", "vt_frec", "vq_frec", "ve_frec",
 ]
 
-# Computation cost by category (used in L0 loss).
-# 2026-09-19: 4_hi_analysis/hi_profile/hi_timing_cost.json의 실측 category_mean_us
-# (세그먼트 1개당 평균 처리 시간, µs)를 morph=1.0 기준으로 정규화한 값으로 교체 —
-# 예전 값(stat=1.0/diff=1.5/lfp=2.0/morph=3.0)은 실측 없이 정한 추정치였고, 실측
-# 순서(diff < lfp < stat < morph)와 어긋났다(특히 stat이 가장 싸다고 가정했는데
-# 실제로는 morph 다음으로 비쌈 — stat_v_samp_ent/stat_v_kurt/stat_v_skew 등 고차
-# 통계량이 대부분을 차지).
-#   diff=46.39us, lfp=94.08us, stat=253.93us, morph=314.12us (Global 카테고리는
-#   cost_vec 대상 4종에 없어 제외) -> 각각을 314.12로 나눈 값.
-CATEGORY_COSTS: dict[str, float] = {
-    "stat":  0.8084,
-    "diff":  0.1477,
-    "lfp":   0.2995,
-    "morph": 1.0,
-}
-
 
 def _iter_included_hi_keys():
     """(category, key) 튜플을 stat->diff->lfp->morph 순서로, leakage 제외 설정
     (EXCLUDE_STAT_LEAK/EXCLUDE_DQDV_LEAK)을 반영해서 순회한다 — get_hi_cols_for_seg/
-    get_hi_cost_vector/get_native_hi_cols 전부 이 순서 하나를 공유한다(2026-10-04
+    get_native_hi_cols 전부 이 순서 하나를 공유한다(2026-10-04
     통합 — 전에는 model_lib/datasets/segment_dataset.py가 이 제외 로직을 별도로
     복제해서 갖고 있었다, 그 파일 자신의 docstring이 "수동 동기화 필요"라고 인정하던
     부분)."""
@@ -115,14 +99,6 @@ def get_hi_cols_for_seg(seg: str) -> list[str]:
     SOH_EXCLUDE_STAT_LEAK=1이면 제외(2026-08-08).
     """
     return [f"{cat}_{key}_{seg}" for cat, key in _iter_included_hi_keys()]
-
-
-def get_hi_cost_vector(seg: str) -> list[float]:
-    """
-    Returns cost value for each of the 66 HIs (same ordering as get_hi_cols_for_seg).
-    Used to weight the L0 penalty.
-    """
-    return [CATEGORY_COSTS[cat] for cat, _ in _iter_included_hi_keys()]
 
 
 def get_hi_category_counts() -> list[tuple[str, int]]:

@@ -66,7 +66,6 @@ except ImportError:
 
 import parameters as P  # noqa: E402 — 재현성/평가 파라미터 단일 소스
 from utils.io_utils import load_config  # noqa: E402
-from utils.hi_schema import get_hi_cols_for_seg  # noqa: E402
 from utils.legacy_config import check_config, check_summary  # noqa: E402
 from datasets.segment_dataset import build_datasets  # noqa: E402
 from models.scr_model import SCRModel  # noqa: E402
@@ -219,7 +218,7 @@ def main() -> None:
     # 2026-09-06: metrics/metrics.json 등은 기본으로 항상 저장(예전엔 --export-for-visualize
     # 없이 돌리면 콘솔 출력·figures/ PNG만 남고 metrics.json 자체가 아예 안 생겨서 혼동을
     # 일으켰다). 플래그는 하위 호환을 위해 그대로 받되 더 이상 이 저장 여부를 좌우하지 않는다.
-    _export_for_visualize(run.run_dir, result.evaluator, result.test_modes, data.spec)
+    _export_for_visualize(run.run_dir, result.evaluator, result.test_modes)
 
 
 def _smoothed_error_grid(x: np.ndarray, y: np.ndarray, err: np.ndarray,
@@ -411,8 +410,10 @@ def _plot_hi_importance_ranking(run_dir: Path, figures_dir: Path, spec) -> None:
     print(f"[test_p1] 저장: {out_path}")
 
 
-def _export_for_visualize(run_dir: Path, evaluator: SCREvaluator, test_modes: dict, spec) -> None:
-    """metrics/metrics.json, predictions/test_predictions.csv, routing/routing_table.csv를 저장한다.
+def _export_for_visualize(run_dir: Path, evaluator: SCREvaluator, test_modes: dict) -> None:
+    """metrics/metrics.json, predictions/test_predictions.csv를 저장한다.
+    (2026-12-06 R9: routing/ 게이트 표 CSV 제거 — gate_prob > 0.9 기준이라 실제 선택(평가 모드
+    log_alpha > ln(1/11))과 달랐다. 선택 HI는 gates/regression_effective_HIs.json·hi_selection_split.json.)
     checkpoints/*.pt, config.yaml, scenario_spec.json, gates/*.json은 train.py가 이미 저장해둔다."""
     pred = test_modes["oracle"]["_pred"]
 
@@ -440,29 +441,7 @@ def _export_for_visualize(run_dir: Path, evaluator: SCREvaluator, test_modes: di
 
     _write_predictions_csv(predictions_dir / "test_predictions.csv", pred)
 
-    routing_dir = run_dir / "routing"
-    routing_dir.mkdir(parents=True, exist_ok=True)
-    _ref_seg = spec.scenario_names[0]
-    _suffix = f"_{_ref_seg}"
-    hi_names = [n[: -len(_suffix)] if n.endswith(_suffix) else n
-                for n in get_hi_cols_for_seg(_ref_seg)]
-    scen_json = json.loads((run_dir / "gates" / "regression_HIs.json").read_text(encoding="utf-8"))
-    with open(routing_dir / "routing_table.csv", "w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
-        w.writerow(["gate"] + hi_names)
-
-        def _row(name: str, ranked: list[int], probs: list[float]) -> None:
-            mask = ["0"] * len(hi_names)
-            for idx, p in zip(ranked, probs):
-                if p > 0.9:
-                    mask[idx] = "1"
-            w.writerow([name] + mask)
-
-        for s in range(spec.n_scenarios):
-            _row(scen_json.get(f"seg_{s}_seg_name", f"seg_{s}"),
-                 scen_json.get(f"seg_{s}_ranked", []), scen_json.get(f"seg_{s}_probs", []))
-
-    print(f"[test_p1] 평가 파일 저장: {metrics_dir}, {predictions_dir}, {routing_dir}")
+    print(f"[test_p1] 평가 파일 저장: {metrics_dir}, {predictions_dir}")
 
 
 if __name__ == "__main__":

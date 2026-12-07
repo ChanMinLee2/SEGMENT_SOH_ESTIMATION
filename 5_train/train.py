@@ -1,22 +1,28 @@
-"""
-5_train/train.py
+"""Step 5: 방향 게이트와 회귀 헤드를 함께 학습한다.
 
-Stage1(체크포인트 선택 기준 변경) + Stage2(temperature annealing)를 적용한
-독립 Phase1 트레이너.
+모델은 방향별(충전/방전) HardConcrete 게이트로 HI를 고르고, 회귀 헤드 하나로 SOH를 예측한다.
+손실은 MSE + lambda_l0 * L0 페널티다. L0 페널티는 열린 게이트 확률의 합이다.
 
-2026-10-02: --output-dir를 제외한 모든 CLI 인자를 제거했다
+설정은 전부 parameters.py에서 읽는다. CLI 인자는 실험 폴더를 정하는 --output-dir 하나다.
 
-실행은 그냥:
+main의 흐름:
+  1. t1_set_params_and_config: parameters.py 값을 모으고 cfg와 spec을 만든다.
+  2. t2_load_pkl_json: 실험 폴더를 정하고 train/val/test 데이터셋을 읽는다.
+  3. t4_build_model_and_hparams: 로더, 모델, 손실, L0 스케줄러, 옵티마이저를 만든다.
+  4. t5_define_output_paths: 출력 폴더와 로그 헤더, config.yaml, 진행 중 요약을 만든다.
+  5. t6_run_training_loop: 에폭을 돌며 체크포인트를 고른다.
+  6. t7_save_results: 고른 체크포인트를 되읽어 게이트 JSON, 그림, 최종 요약을 저장한다.
+함수 이름의 번호에 t3은 없다.
+
+학습 루프의 일정(parameters.py 기본값 기준, 에폭은 0부터 센다):
+  - 에폭 0~49(L0 워밍업): lambda_l0 = 0, 게이트 온도 beta = 2/3.
+  - 에폭 50~149(증가 구간): lambda_l0가 0에서 목표값까지, beta가 2/3에서 beta_min(0.1)까지
+    선형으로 움직인다.
+  - 에폭 150~: lambda_l0 = 목표값, beta = beta_min. 이 구간의 에폭만 체크포인트 후보다.
+자세한 규칙은 t6_run_training_loop의 주석에 있다.
+
+사용 예:
     python 5_train/train.py
-
-2026-10-02: main()을 단일 책임 원칙에 따라 7개 서브함수로 분리했다(동작 변화
-없는 순수 구조 정리) — t1_set_params_and_config(파라미터/컨피그) ->
-t2_load_pkl_json(output_dir 확정 + 데이터셋 로드) ->
-t4_build_model_and_hparams(로더/SCRModel/SCRLoss/L0 스케줄러/optimizer) ->
-t5_define_output_paths(gates/logs 디렉터리 + config.yaml + 초기 summary) ->
-t6_run_training_loop(에폭 반복) -> t7_save_results(최종 체크포인트 복원 +
-게이트 JSON/플롯 + 최종 summary).
-2026-12-04 R4: 상호작용 검정 기반 공유 게이트(t3_build_tensor_masks)를 제거했다 — 번호는 그대로.
 """
 
 from __future__ import annotations
@@ -31,12 +37,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-# data_directories/parameters/common/models/datasets/training/evaluation/utils는
-# pip install -e .로 어디서든 바로 import된다(pyproject.toml 참고) — sys.path 조작 불필요.
+# parameters, common, models, datasets, training, utils는 pip install -e .로 설치돼 있어
+# sys.path를 건드리지 않아도 import된다(pyproject.toml).
 
-# Windows 콘솔이 cp949일 때 em-dash 등 특수문자 print가 UnicodeEncodeError로 죽는 문제
-# 방지(lambda_sweep.py/plot_lambda_sweep.py와 동일 패턴) — 짧은 스모크런처럼 체크포인트가
-# 한 번도 안 뽑히는 예외 경로의 경고 메시지에서 실제로 이 문제로 죽는 걸 확인해서 추가.
+# Windows 콘솔이 cp949이면 대시 같은 특수문자를 print할 때 UnicodeEncodeError가 난다.
+# 표준 출력과 오류 출력을 UTF-8로 바꿔 둔다.
 for _stream in (sys.stdout, sys.stderr):
     if getattr(_stream, "encoding", "").lower() not in ("utf-8", "utf8"):
         try:
@@ -57,25 +62,21 @@ from training.scr_loss import SCRLoss  # noqa: E402
 from training.scr_trainer import L0LambdaScheduler  # noqa: E402
 from common.scenario import get_segmenter  # noqa: E402
 
-# 게이트 확률 JSON 저장/로드는 model_lib/utils/gate_io.py 단일 소스(2026-09-24 —
-# model_lib/legacy/train_scr.py(Stage0)에서 v4가 실제 쓰는 부분만 옮기고 파일은 삭제).
+# 게이트 확률 JSON 저장은 model_lib/utils/gate_io.py가 맡는다.
 from utils.gate_io import (  # noqa: E402
     _save_scen_masks_to_json, _save_effective_regression_his,
 )
-# 시각화는 전부 5_train/plot.py(이 폴더 로컬, 2026-10-02에 _plot_gate_probs를
-# gate_io.py에서 이쪽으로 이동).
+# 그림은 같은 폴더의 plot.py가 그린다.
 from plot import _plot_loss_curves, _plot_gate_probs  # noqa: E402
-import parameters as P  # noqa: E402 — 축 설정 단일 소스(P.ACTIVE_AXIS_CONFIG)
+import parameters as P  # noqa: E402  실행 설정은 전부 여기서 읽는다
 
-# run_pipeline.py의 P1V2_RUNS_DIR과 동일 경로(2026-09-23 재배치) — 단독 실행 시(--output-dir
-# 미지정) 폴백으로만 쓰인다. run_pipeline.py를 거치면 항상 --output-dir이 명시되므로 이
-# 상수는 실제로 안 쓰인다.
+# --output-dir 없이 단독 실행할 때만 쓰는 기본 위치다. run_pipeline.py의 P1V2_RUNS_DIR과 같은
+# 경로이고, 파이프라인은 항상 --output-dir을 넘긴다.
 RESULTS_DIR = PROJECT_ROOT / "model_lib" / "results" / "p1v2_runs"
 
 
 def _parse_args() -> argparse.Namespace:
-    # 2026-10-02: --output-dir 하나만 남기고 전부 제거 — 나머지는 이미 parameters.py가
-    # 단일 소스인 값의 CLI 통로였을 뿐이다(hi_correlation.py 정리와 동일 원칙).
+    """--output-dir 하나만 받는다. 나머지 설정은 parameters.py에서 읽는다."""
     p = argparse.ArgumentParser(description="Phase1 v2 — 체크포인트 기준 변경 + temperature annealing")
     p.add_argument("--output-dir", default=None, dest="output_dir",
                    help="run 산출물(gates/checkpoints/logs/config.yaml 등)을 저장할 폴더를 "
@@ -88,13 +89,19 @@ def _parse_args() -> argparse.Namespace:
 
 
 def _resolve_device(s: str) -> torch.device:
+    """"auto"면 cuda가 있을 때 cuda, 없으면 cpu를 고른다."""
     if s == "auto":
         return torch.device("cuda" if torch.cuda.is_available() else "cpu")
     return torch.device(s)
 
 
 def _gate_saturation_fraction(model: SCRModel) -> float:
-    """게이트 확률이 애매한 [0.1,0.9] 구간에 있는 비율 — 낮을수록 더 확실하게 이산화됨."""
+    """게이트 확률이 0.1 초과 0.9 미만인 게이트의 비율을 돌려준다.
+
+    두 방향 게이트의 모든 HI를 합쳐서 센다. 값이 낮을수록 게이트가 0이나 1 쪽으로 확실히
+    갈린 것이다. 로그와 체크포인트에는 gate_saturation이라는 이름으로 기록된다.
+    model.scen_gates는 방향 게이트 목록이다. 이름은 체크포인트 키에 맞춰 남긴 옛 형식이다.
+    """
     gates = list(model.scen_gates)
     probs = [gate.gate_prob().detach().cpu() for gate in gates]
     p = torch.cat(probs)
@@ -102,10 +109,11 @@ def _gate_saturation_fraction(model: SCRModel) -> float:
 
 
 def _mean_off_hi_count(model: SCRModel) -> float:
-    """2026-10-08: 에폭별 loss_curves.png에 "몇 개의 raw HI가 꺼져 있는지" 추이를
-    같이 보여주기 위한 헬퍼 — 시나리오(방향)별 gate_prob 벡터에서
-    gate_prob<=0.5인 개수를 세고, 시나리오 평균을 반환한다. 체크포인트 없이도
-    현재 게이트 파라미터만으로 즉시 계산 가능(데이터 forward 불필요)."""
+    """게이트 확률이 0.5 이하인 HI 개수를 방향별로 세어 두 방향의 평균을 돌려준다.
+
+    로그의 n_hi_off 열이 되고 loss_curves.png의 세 번째 그림에 쓰인다. 게이트 파라미터만으로
+    계산하므로 데이터를 통과시키지 않는다.
+    """
     off_counts = []
     for s in range(model.n_scenarios):
         full_prob = model.scen_gates[s].gate_prob().detach().cpu()
@@ -114,8 +122,11 @@ def _mean_off_hi_count(model: SCRModel) -> float:
 
 
 def t1_set_params_and_config() -> SimpleNamespace:
-    """1) 파라미터 및 컨피그 세팅 — parameters.py에서 그대로 읽는 실행 파라미터를 전부
-    모으고, cfg(P1_MODEL_CONFIG 사본)에 반영한 뒤 세그먼터 spec까지 만든다."""
+    """parameters.py의 실행 값을 모으고 cfg와 세그먼터 spec을 만든다.
+
+    cfg는 P.P1_MODEL_CONFIG의 사본에 축 설정, 분할 시드, 데이터 경로를 채운 것이다.
+    torch와 numpy의 난수 시드도 여기서 고정한다.
+    """
     seed = P.ACTIVE_SEED if P.ACTIVE_SEED is not None else P.FIXED_DEFAULT_SEED
     split_seed = P.ACTIVE_SPLIT_SEED if P.ACTIVE_SPLIT_SEED is not None else P.FIXED_DEFAULT_SEED
     seg_axis = P.FIXED_SEG_AXIS
@@ -165,7 +176,10 @@ def t1_set_params_and_config() -> SimpleNamespace:
 
 
 def t2_load_pkl_json(args: argparse.Namespace, params: SimpleNamespace) -> SimpleNamespace:
-    """2) output_dir를 확정하고 세그먼트 데이터셋(train/val/test)을 로드한다."""
+    """실험 폴더를 정하고 세그먼트 데이터셋(train/val/test)을 읽는다.
+
+    --output-dir이 없으면 RESULTS_DIR 아래에 "월일_시분_p1v2_태그_seed시드" 폴더를 쓴다.
+    """
     tag, seed = params.tag, params.seed
 
     if args.output_dir:
@@ -183,8 +197,15 @@ def t2_load_pkl_json(args: argparse.Namespace, params: SimpleNamespace) -> Simpl
 
 
 def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace) -> SimpleNamespace:
-    """4) 모델 선언 및 하이퍼파라미터 세팅 — 배치 로더, SCRModel/SCRLoss, lambda_l0/
-    L0 스케줄러, optimizer/scheduler까지 전부 구성한다."""
+    """배치 로더, 모델, 손실, L0 스케줄러, 옵티마이저, 학습률 스케줄러를 만든다.
+
+    parameters.py의 오버라이드(배치 크기, lambda_l0, 최대 에폭, L0 워밍업 에폭)가 있으면
+    cfg 값 대신 쓴다.
+
+    Returns:
+        학습 루프가 쓰는 객체와 값의 묶음. l0_warmup_ep는 lambda_l0가 0인 에폭 수,
+        l0_ramp_ep는 선형 증가 구간의 길이, l0_fully_ramped_ep는 둘의 합이다.
+    """
     cfg = params.cfg
     tr_cfg = cfg["training"]
     if params.batch_size_override is not None:
@@ -193,7 +214,7 @@ def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace) -
     train_loader = FastTensorLoader(data.train_ds, tr_cfg["batch_size"], shuffle=True)
     val_loader = FastTensorLoader(data.val_ds, tr_cfg["batch_size"], shuffle=False)
 
-    # regression_model은 cfg["model"]에 저장된 값(기본 transformer) 그대로 쓴다.
+    # 회귀 헤드 종류(regression_model)는 cfg["model"]의 값을 그대로 쓴다.
     p1_model_cfg = dict(cfg["model"])
 
     model = SCRModel(
@@ -201,6 +222,7 @@ def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace) -
         spec=params.spec, model_cfg=p1_model_cfg,
     ).to(params.device)
     loss_cfg = cfg["loss"]
+    # 여기서 넘기는 lambda_l0는 자리만 채운다. 학습 루프가 에폭마다 loss_fn.lambda_l0를 덮어쓴다.
     loss_fn = SCRLoss(lambda_l0=loss_cfg["lambda_l0"],
                        l0_norm_constant=params.l0_norm_constant).to(params.device)
     if params.l0_norm_constant is not None:
@@ -218,14 +240,20 @@ def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace) -
     if params.l0_warmup_epochs_override is not None:
         loss_cfg["lambda_l0_warmup_epochs"] = params.l0_warmup_epochs_override
         print(f"[p1v2] l0_warmup_epochs_override: {params.l0_warmup_epochs_override} (yaml 값 무시)")
+    # lambda_l0 일정. loss_cfg["lambda_l0_schedule"]이 "delayed_warmup"이면 워밍업 동안 0이고
+    # 그 뒤 증가 구간에 걸쳐 목표값까지 선형으로 오른다. "none"이거나 목표값이 0이면 처음부터 목표값이다.
     l0_scheduler = L0LambdaScheduler(target=loss_cfg["lambda_l0"], loss_cfg=loss_cfg, total_epochs=epochs)
     l0_warmup_ep = loss_cfg.get("lambda_l0_warmup_epochs", 50)
     l0_ramp_ep = loss_cfg.get("lambda_l0_ramp_epochs", 50)
-    l0_fully_ramped_ep = l0_warmup_ep + l0_ramp_ep  # 이 에폭부터 체크포인트 후보로 인정
+    # 이 에폭부터 체크포인트 후보다. beta 감쇠도 같은 두 값을 쓰므로 lambda_l0 일정이 "none"이어도
+    # beta 감쇠와 후보 시작 에폭은 그대로다.
+    l0_fully_ramped_ep = l0_warmup_ep + l0_ramp_ep
 
+    # 학습률: 처음 warmup_ep 에폭은 학습 루프가 선형으로 올리고, 그 뒤는 코사인으로 1e-6까지 내린다.
     optimizer = torch.optim.AdamW(model.parameters(), lr=tr_cfg["lr"], weight_decay=tr_cfg["weight_decay"])
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(epochs - warmup_ep, 1), eta_min=1e-6)
 
+    # 게이트 온도 beta의 시작값. HardConcreteGate.BETA의 기본값과 같다.
     beta_default = 2.0 / 3.0
 
     return SimpleNamespace(
@@ -238,9 +266,14 @@ def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace) -
 
 
 def t5_define_output_paths(params: SimpleNamespace, data: SimpleNamespace, hyperparams: SimpleNamespace) -> SimpleNamespace:
-    """5) 출력 경로 및 형식 정의 — gates/logs/checkpoints 디렉터리, scenario_spec.json,
-    train_log_v2.csv 헤더, config.yaml, 초기 p1v2_summary.json(status=in_progress)까지
-    학습 루프 시작 전에 미리 만들어둔다."""
+    """학습 전에 출력 폴더와 설정 파일을 만든다.
+
+    만드는 것: gates/, logs/, checkpoints/ 폴더, scenario_spec.json, logs/train_log_v2.csv의
+    헤더, config.yaml, parameters_snapshot.txt, 진행 중 표시가 붙은 p1v2_summary.json.
+
+    Returns:
+        ckpt_path(checkpoints/best_by_saturation.pt)와 log_path.
+    """
     output_dir = data.output_dir
     (output_dir / "gates").mkdir(parents=True, exist_ok=True)
     (output_dir / "logs").mkdir(parents=True, exist_ok=True)
@@ -253,21 +286,14 @@ def t5_define_output_paths(params: SimpleNamespace, data: SimpleNamespace, hyper
         f.write("epoch,lambda_l0,beta,tr_rmse,tr_r2,tr_mse,tr_l0,"
                  "val_rmse,val_r2,n_hi_off,gate_saturation,is_selected\n")
 
-    # 2026-09-18: config.yaml/p1v2_summary.json을 여기(학습 루프 시작 전)에서도 한 번 써둔다
-    # — 원래는 학습이 끝난 뒤(맨 아래)에만 썼는데, 여기서 미리 써두면
-    # checkpoints/best_by_saturation.pt가 한 번이라도 저장된 시점부터는
-    # (=epoch>=l0_fully_ramped_ep 도달) 언제 중단해도 바로 테스트 가능
-    # — 맨 아래의 최종 write가 best_epoch/gate_saturation을 채워 그대로 덮어쓰므로 정상
-    # 종료 시 동작은 100% 기존과 동일.
+    # config.yaml과 요약을 학습 전에 써 둔다. 체크포인트가 한 번이라도 저장된 뒤에는 학습을
+    # 중간에 멈춰도 test.py로 바로 평가할 수 있다. 요약은 t7_save_results가 최종값으로 덮어쓴다.
     cfg = params.cfg
     cfg.setdefault("data", {})["exclude_stat_leak"] = EXCLUDE_STAT_LEAK
     cfg["data"]["exclude_dqdv_leak"] = EXCLUDE_DQDV_LEAK
     save_config(cfg, output_dir / "config.yaml")
-    # 2026-10-20: config.yaml은 "해석된" 설정(P1_MODEL_CONFIG 병합 결과)만 담고,
-    # ACTIVE_FROM_STEP/ACTIVE_FORCE_EXTRACT처럼 config.yaml에
-    # 안 들어가는 parameters.py 최상위 값들은 run 산출물만 보고는 복원이 안 됐다 — 이 run을
-    # 만든 parameters.py 원문 전체를 그대로 텍스트 스냅샷으로 남겨서, 나중에 "이 결과가 정확히
-    # 어떤 설정에서 나왔는지"를 항상 재구성할 수 있게 한다.
+    # config.yaml에는 cfg에 들어간 값만 남는다. ACTIVE_FROM_STEP처럼 cfg 밖에 있는 parameters.py
+    # 값까지 되짚을 수 있도록 parameters.py 원문을 통째로 복사해 둔다.
     try:
         (output_dir / "parameters_snapshot.txt").write_text(
             Path(P.__file__).read_text(encoding="utf-8"), encoding="utf-8"
@@ -278,13 +304,12 @@ def t5_define_output_paths(params: SimpleNamespace, data: SimpleNamespace, hyper
         "tag": params.tag, "seed": params.seed, "split_seed": params.split_seed,
         "lambda_l0_used": hyperparams.loss_cfg["lambda_l0"],
         "lambda_l0_warmup_epochs_used": hyperparams.l0_warmup_ep,
-        "selected_epoch": None, "gate_saturation": None,  # 아직 모름 -- 학습 끝나면 채워짐
+        "selected_epoch": None, "gate_saturation": None,  # 학습이 끝나면 채워진다
         "beta_min": params.beta_min, "l0_fully_ramped_epoch": hyperparams.l0_fully_ramped_ep,
         "output_dir": str(output_dir),
         "n_hi": N_HI, "exclude_stat_leak": EXCLUDE_STAT_LEAK, "exclude_dqdv_leak": EXCLUDE_DQDV_LEAK,
         "l0_norm_constant": params.l0_norm_constant,
-        "status": "in_progress",  # 최종 write에서는 이 키가 아예 빠짐(=완료) -- get()으로만 읽는
-            # 기존 소비자(test.py 등)에는 영향 없음
+        "status": "in_progress",  # 최종 요약에는 이 키가 없다. 키가 없으면 학습이 끝난 run이다.
     }
     (output_dir / "p1v2_summary.json").write_text(
         json.dumps(_early_summary, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -293,8 +318,19 @@ def t5_define_output_paths(params: SimpleNamespace, data: SimpleNamespace, hyper
 
 
 def t6_run_training_loop(params: SimpleNamespace, hyperparams: SimpleNamespace, paths: SimpleNamespace) -> SimpleNamespace:
-    """6) 학습 에포크 반복문 — Stage1(L0 완전 램프 이후 val_rmse 우선 + gate_saturation
-    fallback 체크포인트 선택)/Stage2(temperature annealing) 적용 메인 루프."""
+    """에폭을 돌며 학습하고, 검증 결과로 체크포인트를 골라 저장한다.
+
+    에폭마다 하는 일:
+      1. 학습률, lambda_l0, 게이트 온도 beta를 그 에폭 값으로 맞춘다.
+      2. 학습 데이터로 한 바퀴 학습하고 검증 데이터로 RMSE와 R2를 잰다.
+      3. 게이트 상태(sat, n_hi_off)를 잰다.
+      4. L0 증가 구간이 끝난 에폭이면 체크포인트 선택 규칙을 적용한다.
+      5. 로그 한 줄을 쓰고 조기종료를 판단한다.
+    일정과 선택 규칙의 세부는 본문 주석에 있다.
+
+    Returns:
+        best_epoch(0부터 센 선택 에폭)와 best_sat(선택 에폭의 게이트 포화도).
+    """
     device = params.device
     tr_cfg = hyperparams.tr_cfg
     model = hyperparams.model
@@ -314,18 +350,28 @@ def t6_run_training_loop(params: SimpleNamespace, hyperparams: SimpleNamespace, 
     ckpt_path = paths.ckpt_path
     log_path = paths.log_path
 
-    best_sat = float("inf")  # 2026-09-18부터 1순위 아님 — val_rmse가 epsilon 이내 동률일 때만 tie-break
-    best_val_rmse = float("inf")  # 2026-09-18부터 체크포인트 선택 1순위(--val-rmse-epsilon)
-    best_epoch = -1
-    no_improve = 0  # L0 완전 램프 이후, best 갱신 없이 지난 에폭 수
+    best_sat = float("inf")  # 마지막으로 선택한 에폭의 sat. val_rmse가 동률일 때만 비교에 쓴다
+    best_val_rmse = float("inf")  # 지금까지 선택한 에폭의 val_rmse 최솟값. 선택의 1순위 기준이다
+    best_epoch = -1  # 0부터 센 선택 에폭. -1이면 아직 선택이 없다
+    no_improve = 0  # 후보 구간에서 선택 없이 연속으로 지난 에폭 수
 
     for epoch in trange(epochs, desc=f"[p1v2:{params.tag}] seed={params.seed}"):
+        # 학습률 워밍업: 처음 warmup_ep 에폭 동안 lr/warmup_ep에서 lr까지 선형으로 올린다.
         if epoch < warmup_ep:
             lr = tr_cfg["lr"] * (epoch + 1) / warmup_ep
             for pg in optimizer.param_groups:
                 pg["lr"] = lr
 
+        # lambda_l0 일정(delayed_warmup):
+        #   epoch < l0_warmup_ep           -> 0. 게이트가 MSE만으로 먼저 자리를 잡는다.
+        #   그 뒤 l0_ramp_ep 에폭           -> 목표값 * (epoch - l0_warmup_ep) / l0_ramp_ep
+        #   epoch >= l0_fully_ramped_ep    -> 목표값
         eff_l0 = l0_scheduler.get(epoch)
+        # 게이트 온도 beta 일정. lambda_l0와 같은 구간을 쓴다.
+        #   워밍업 구간 -> 2/3, 증가 구간 -> 2/3에서 beta_min까지 선형 감소, 그 뒤 -> beta_min
+        # beta가 작을수록 학습 중 뽑히는 게이트 값이 0이나 1에 가깝게 몰린다. gate_prob 식에도 beta가
+        # 들어가므로 같은 log_alpha라도 beta가 내려가면 gate_prob와 L0 페널티가 함께 작아진다.
+        # 평가 모드의 열림 판정은 log_alpha만 보므로 beta와 무관하다.
         if epoch < l0_warmup_ep:
             beta_now = beta_default
         elif epoch < l0_fully_ramped_ep:
@@ -334,6 +380,7 @@ def t6_run_training_loop(params: SimpleNamespace, hyperparams: SimpleNamespace, 
         else:
             beta_now = beta_min
         loss_fn.lambda_l0 = eff_l0
+        # 게이트 인스턴스마다 BETA를 덮어쓴다. BETA는 state_dict에 들어가지 않는다.
         for gate in model.scen_gates:
             gate.BETA = beta_now
 
@@ -352,7 +399,7 @@ def t6_run_training_loop(params: SimpleNamespace, hyperparams: SimpleNamespace, 
             optimizer.step()
             tr_preds.append(out["cap_pred"].detach().cpu())
             tr_targets.append(batch["target"].cpu())
-            # epoch별 손실 항 비중 플롯(loss_curves.png)용 — 배치 평균으로 집계
+            # loss_curves.png에 쓸 손실 항. 에폭 끝에 배치 평균을 낸다.
             tr_mse_sum += losses["mse"].item()
             tr_l0_sum += losses["l0"].item()
             n_batches += 1
@@ -379,22 +426,19 @@ def t6_run_training_loop(params: SimpleNamespace, hyperparams: SimpleNamespace, 
         sat = _gate_saturation_fraction(model)
         n_hi_off_v = _mean_off_hi_count(model)
 
-        # Stage1: 체크포인트 선택 = "L0가 완전히 램프된 이후" 구간에서 val_rmse 우선,
-        # sat은 fallback(2026-09-18, 기준 변경 — 기존 sat-1순위 방식은 docs 2026-09-04
-        # 결정 참고). val_rmse가 best보다 --val-rmse-epsilon **이상** 좋아지면 그 epoch을
-        # "진짜 개선"으로 채택하고, 그게 아니면(개선폭이 epsilon 미만이거나 오히려 나빠져도)
-        # sat이 best보다 낮은 epoch을 채택한다 — epoch마다 val_rmse가 수백 분의 1 수준으로
-        # 출렁이는데(실측 표준편차 ~0.00025) 매번 그 노이즈만으로 best가 계속 갈아치워지는
-        # 걸 막으면서도, sat이 실제로 더 낮아진(게이트가 더 이산화된) epoch은 val_rmse가
-        # 다소 나빠도 놓치지 않기 위함.
+        # 체크포인트 선택 규칙. ε = params.val_rmse_epsilon, diff = val_rmse - best_val_rmse.
+        #   후보: epoch >= l0_fully_ramped_ep인 에폭만. 그 전에는 L0 압력이 다 걸리지 않아 게이트가
+        #         덜 닫힌 상태라서 val_rmse가 좋아도 고르지 않는다.
+        #   (1) diff <= -ε: val_rmse가 ε 이상 좋아졌으면 선택한다.
+        #   (2) |diff| < ε 이고 sat < best_sat: val_rmse가 동률이면 게이트가 더 확실히 갈린 쪽을 선택한다.
+        #   그 밖(val_rmse가 ε 이상 나빠짐, 또는 동률인데 sat이 낮아지지 않음)은 선택하지 않는다.
+        # ε을 두는 이유는 val_rmse가 에폭마다 조금씩 출렁여서, 그 잡음만으로 선택이 바뀌는 것을 막기
+        # 위해서다. 첫 후보 에폭은 best_val_rmse가 inf라서 (1)로 항상 선택된다.
+        # 선택하면 체크포인트 파일을 덮어쓴다. best_val_rmse는 최솟값만 유지하므로 (2)로 선택돼도
+        # 기준이 느슨해지지 않는다. best_sat은 선택한 에폭의 sat으로 바꾸므로 (1)로 선택되면 커질 수 있다.
         is_selected = False
-        # L0가 완전히 램프된 에폭부터 체크포인트 후보.
         if epoch >= l0_fully_ramped_ep:
             rmse_diff = val_rmse_v - best_val_rmse
-            # 2026-11-05 tiebreak 규칙(2026-12-06 R9부터 유일한 규칙): val이 ε 이상 좋아지면 선택하고,
-            # sat은 val이 ε 이내 동률일 때만 tie-break로 쓴다. best_val_rmse는 최솟값만 유지한다.
-            # (옛 legacy 규칙은 sat이 조금만 낮아도 val이 나빠진 에폭을 고르고 best_val_rmse를 그 값으로
-            # 덮어써 기준이 계속 느슨해졌다 — 1029_0347: 선택 59회 중 22회가 val 악화.)
             is_better = (rmse_diff <= -params.val_rmse_epsilon) or (
                 abs(rmse_diff) < params.val_rmse_epsilon and sat < best_sat)
             if is_better:
@@ -419,15 +463,17 @@ def t6_run_training_loop(params: SimpleNamespace, hyperparams: SimpleNamespace, 
                     f"tr_r2={tr_r2_v:.4f}  val_r2={val_r2_v:.4f}  sat={sat:.3f}")
             tqdm_write(_msg + (" *selected*" if is_selected else ""))
 
-        # 조기종료: best 갱신 없이 --patience 에폭이 지나면 중단. 이후 남은 에폭을
-        # 더 돌아도 이미 저장된 best 체크포인트가 바뀌지 않으므로(항상 진짜 best만
-        # 저장) 결과에는 영향 없이 시간만 절약된다 — SCRTrainer의 patience와 동일 원리.
+        # 조기종료: 후보 구간에서 선택 없이 patience 에폭이 연속으로 지나면 멈춘다.
+        # no_improve는 후보 구간에서만 늘어나므로 L0 증가 구간이 끝나기 전에는 멈추지 않는다.
+        # patience가 0 이하면 조기종료를 하지 않는다.
         if params.patience > 0 and no_improve >= params.patience:
             best_ep_str = str(best_epoch + 1) if best_epoch >= 0 else "없음(한 번도 개선 안 됨)"
             tqdm_write(f"[p1v2] 조기종료: epoch {epoch+1} (best epoch={best_ep_str}, "
                        f"{params.patience}에폭 연속 val_rmse/sat 개선 없음)")
             break
 
+    # 선택이 한 번도 없었으면 마지막 에폭을 그대로 저장한다. 최대 에폭이 l0_fully_ramped_ep보다
+    # 작아 후보 구간에 들어가지 못했거나 val_rmse가 NaN일 때 생긴다. 이때 best_sat은 inf로 남는다.
     if best_epoch < 0:
         tqdm_write("[p1v2] 경고: L0 완전 램프 이후 구간에서 val_rmse/sat이 한 번도 개선되지 않음 — "
                    "마지막으로 돈 에폭을 그대로 채택합니다(epochs를 늘리거나 beta_min을 더 낮춰보세요).")
@@ -440,19 +486,24 @@ def t6_run_training_loop(params: SimpleNamespace, hyperparams: SimpleNamespace, 
 
 def t7_save_results(params: SimpleNamespace, data: SimpleNamespace, hyperparams: SimpleNamespace,
                      paths: SimpleNamespace, loop: SimpleNamespace) -> None:
-    """7) 결과 저장 — 최종 선택된 체크포인트를 복원해 게이트 JSON/플롯을 저장하고,
-    최종 p1v2_summary.json(status 키 없음=완료)을 덮어쓴다."""
+    """선택된 체크포인트를 되읽어 게이트 JSON과 그림, 최종 요약을 저장한다.
+
+    만드는 것: gates/regression_HIs.json(방향별 gate_prob 순위),
+    gates/regression_effective_HIs.json(평가 모드에서 열린 HI), gates/gate_probs.png,
+    logs/loss_curves.png, p1v2_summary.json(status 키 없음).
+    """
     ckpt_path = paths.ckpt_path
     model = hyperparams.model
     spec = params.spec
     output_dir = data.output_dir
 
-    # ---- 최종 선택 체크포인트 복원 후 게이트 JSON 저장 (기존 함수 그대로 재사용) ----
+    # ---- 선택된 체크포인트의 가중치로 되돌린 뒤 게이트 JSON 저장 ----
+    # 가중치만 되돌린다. 게이트의 BETA는 학습이 끝난 시점의 값이라 저장되는 gate_prob도 그 값으로 계산된다.
     ckpt = torch.load(ckpt_path, map_location="cpu")
     model.load_state_dict(ckpt["model_state"])
     model.eval()
 
-    # raw HI(x_hi) 랭킹 저장.
+    # HI 이름은 방향 이름을 접미사로 붙인 것이다. hi_cols_ref는 gate_probs.png의 막대 이름표용이다.
     hi_cols_ref = get_hi_cols_for_seg("dis_hi")
     hi_cols_by_seg = {s: get_hi_cols_for_seg(spec.scenario_names[s]) for s in range(spec.n_scenarios)}
     _save_scen_masks_to_json(model, output_dir / "gates" / "regression_HIs.json", hi_cols_by_seg)
@@ -463,8 +514,8 @@ def t7_save_results(params: SimpleNamespace, data: SimpleNamespace, hyperparams:
     )
     _plot_loss_curves(paths.log_path, output_dir / "logs" / "loss_curves.png")
 
-    # config.yaml은 학습 루프 시작 전에 이미 써둠(t5_define_output_paths 참고) — cfg가 그
-    # 이후 안 바뀌므로 여기서 다시 쓸 필요 없음.
+    # config.yaml은 t5_define_output_paths가 이미 썼고 cfg는 그 뒤로 바뀌지 않는다.
+    # selected_epoch는 0부터 센 값이다. train_log_v2.csv의 epoch 열은 1부터 센다.
     summary = {
         "tag": params.tag, "seed": params.seed, "split_seed": params.split_seed,
         "lambda_l0_used": hyperparams.loss_cfg["lambda_l0"],
@@ -481,6 +532,7 @@ def t7_save_results(params: SimpleNamespace, data: SimpleNamespace, hyperparams:
 
 
 def main() -> None:
+    """t1부터 t7까지 차례로 부른다."""
     args = _parse_args()
     params = t1_set_params_and_config()
     data = t2_load_pkl_json(args, params)

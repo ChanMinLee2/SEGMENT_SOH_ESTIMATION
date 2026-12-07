@@ -1,13 +1,6 @@
-"""
-SCR Trainer.
+"""L0 페널티 가중치(lambda_l0) 스케줄러.
 
-2026-09-25: `SCRTrainer` 클래스(구식 `fit()`/`fit_laplace()`/`run_overfit_test()` 루프)
-삭제 — 유일한 호출자였던 `model_lib/legacy/train_scr.py`(Stage0)가 이미 삭제됐고,
-`5_train/train.py`는 처음부터 `SCRTrainer`를 인스턴스화하지 않고 자기 자신의 학습
-루프를 직접 구현한다(이 파일에서 재사용하는 건 아래 `L0LambdaScheduler`뿐). 같이
-쓰이던 `fit_laplace()`(Laplace UQ 적합)의 유일한 소비자도 사라져서
-`model_lib/utils/uncertainty.py`/`model_lib/evaluation/scr_evaluator.py`의
-`predict_dataset_uq`/`plot_uq`도 같은 라운드에 정리했다(REFACTORING.md 참고).
+학습 루프는 5_train/train.py에 있다. 이 모듈은 그 루프가 쓰는 L0LambdaScheduler만 둔다.
 """
 
 from __future__ import annotations
@@ -18,13 +11,17 @@ from __future__ import annotations
 # ---------------------------------------------------------------------------
 
 class L0LambdaScheduler:
-    """
-    Phase 1 전용 lambda_l0 스케줄러.
+    """에폭마다 쓸 lambda_l0 값을 정하는 스케줄러.
 
-    schedule 옵션:
-      none           : 매 에폭 target 고정 (기존 동작)
-      delayed_warmup : 처음 warmup_epochs 동안 0, 이후 ramp_epochs에 걸쳐 선형 증가
-    (2026-12-06 R9: 제곱 램프·코사인 반복 일정 제거)
+    loss_cfg["lambda_l0_schedule"] 값:
+      none           : 매 에폭 target으로 고정한다.
+      delayed_warmup : 처음 lambda_l0_warmup_epochs 동안 0으로 두고, 그 뒤
+                       lambda_l0_ramp_epochs에 걸쳐 target까지 선형으로 올린다.
+
+    Args:
+        target: 최종 lambda_l0 값.
+        loss_cfg: 설정의 loss 섹션.
+        total_epochs: 전체 에폭 수. 저장만 하고 계산에는 쓰지 않는다.
     """
 
     def __init__(self, target: float, loss_cfg: dict, total_epochs: int):
@@ -35,7 +32,7 @@ class L0LambdaScheduler:
         self.total_epochs = total_epochs
 
     def get(self, epoch: int) -> float:
-        """현재 에폭에서의 effective lambda_l0 반환."""
+        """epoch에서 쓸 lambda_l0 값을 돌려준다."""
         t = self.target
         if self.schedule == "none" or t == 0.0:
             return t

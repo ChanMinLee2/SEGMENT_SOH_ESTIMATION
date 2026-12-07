@@ -1,50 +1,25 @@
-"""
-4_hi_analysis/plot.py
+"""Step 4의 그림 함수 모음.
 
-hi_correlation.py Step 4 산출물(상관계수 df, 사이클 df)을 그림으로 그리는 순수
-시각화 함수 모음. 2026-09-29: hi_correlation.py 994~1243행(히트맵/산점도/대표
-셀 추이 플롯)을 이 파일로 분리했고, 같은 날 hi_segment_viz.py(세그먼트별 HI
-열화 추이/시나리오 오버레이)도 여기로 합쳤다 — hi_correlation.py는 추출+상관분석
-로직만 남기고, "그리는" 부분은 전부 여기로 뺐다(hi_segment_viz.py는 삭제).
-합치면서 hi_segment_viz.py의 Figure 1(hi_segment_cuts.png, `plot_segment_cuts`)은
-가져오지 않았다 — 트리거 조건이 `_axis == "qfrac"`이었는데 이 프로젝트의 실제
-축 이름은 "q_frac_ref"라 2026-09-24 비-정식 축 정리 이후 이 조건이 항상 거짓이라
-사실상 죽은 코드였다(원본 hi_segment_viz.py git 히스토리에서 복원 가능).
+두 묶음이 있다.
 
-hi_correlation.py를 import하지 않는다(단방향 의존 — hi_correlation.py가 이
-모듈을 import한다). logics.py는 import한다(plot_from_result_dir가
-build_hi_groups를 씀) — logics.py는 plot.py를 import하지 않으므로 순환 없음.
+1. 결과 그림. _plot_step4_from_result_dir(step_dir)가 step_4_result/ 폴더의 manifest.json과
+   correlation.csv를 읽고, 매니페스트가 가리키는 wide df로 상관 히트맵, 상위 HI 산점도,
+   대표 셀 추이, 세그먼트별 HI 추이와 오버레이를 그려 같은 폴더에 저장한다.
+   hi_correlation.py의 main()이 끝에서 부르고, 폴더만 있으면 따로 다시 돌릴 수도 있다.
+2. 진단 그림. 전처리 전 원본(_1_data_unified)을 읽어 셀 하나나 사이클 하나를 그린다.
+   STEP4_DIAG_PLOTS에 번호로 등록돼 있고 이렇게 실행한다:
+       python 4_hi_analysis/plot.py <번호>
+   번호 말고는 CLI 인자가 없다. 데이터셋, 셀, 사이클은 parameters.py의 FIXED_STEP4_DIAG_*에서
+   읽는다.
 
-HI_LABELS/HI_GROUPS/HI_GROUP_TAG는 hi_correlation.py의 main()이 축에 따라
-런타임에 재빌드하는 값이라, 이 모듈이 자체적으로 import해서 캐싱하면 재빌드
-전 값을 계속 들고 있는 문제가 생긴다 — 그래서 모듈 전역으로 두지 않고 매
-호출마다 인자로 받는다. STAT_KEYS/DIFF_KEYS/LFP_KEYS/MORPH_KEYS(utils.hi_schema,
-세그먼트당 66개 HI의 고정 키 목록)와 SAMPLE_CELL_IDS/DATASET_CMAPS/
-DATASET_COLORS(데이터셋별 플롯 스타일)는 재빌드 대상이 아니라 이 모듈 안에
-직접 둔다.
+HI 그룹과 라벨(hi_groups, hi_labels, hi_group_tag)은 모듈 전역에 두지 않고 함수 인자로 받는다.
+세그먼트 이름에 따라 실행마다 만들어지는 값이라서다. hi_correlation.py는 import하지 않는다.
+logics.py는 build_hi_groups 때문에 import한다.
 
-2026-09-29 신규: _plot_step4_from_result_dir(step_dir) — hi_correlation.py::main()이
-저장한 step_4_result/ 폴더 경로 하나만 받아서(manifest.json+correlation.csv)
-전체 플롯을 다시 그려 같은 폴더에 저장한다. 이상탐지(산출물 검증)는 아직 없다
-— 보류(다음 라운드).
-
-2026-10-01: tools/ 밑에 따로 있던 독립 실행용 진단 플롯 스크립트를 이 파일로
-흡수하기 시작했다(1단계 — plot_cell_cycles.py/plot_cycle_segments.py/
-plot_all_mit_cells.py, 총 3개 삭제). 각자 한국어 폰트 폴백·데이터셋 경로 딕셔너리를
-따로 들고 있던 걸 이 파일 하나로 합쳤다(tools/seg_diagnose.py는 흡수하지 않고 2026-12-05
-R7에서 삭제 — 존·시나리오 진단 도구였다). 규칙(다른 도구를 흡수할 때도 동일하게 적용할 것):
-  - 모든 플롯 함수(최상위든 서브패널 헬퍼든)는 `_plot_step4_`로 시작 — 이름만
-    보고 "Step4 진단 플롯이고 뭘 그리는지" 알 수 있게. 호출 depth는 최대
-    2단계(예: 데이터셋 전체 셀 오버레이 → 셀 하나 오버레이).
-  - 계산/로드 헬퍼(플롯 아님)는 `_compute_step4_*`/`_load_step4_*`.
-  - 데이터셋 정체성 색상이 필요하면 **반드시 기존 DATASET_COLORS를 그대로
-    참조** — 새 로컬 색상 딕셔너리를 만들지 않는다(옛 진단 스크립트가
-    `{"MIT":"#3498db","HUST":"#e74c3c"}`를 따로 갖고 있어 DATASET_COLORS와
-    색이 어긋났던 문제를 재발시키지 않기 위함).
-  - `STEP4_DIAG_PLOTS` 레지스트리에 번호를 등록하면 `python 4_hi_analysis/plot.py
-    <번호>`로 독립 실행 가능 — 옛 tools/ 스크립트 각자의 argparse CLI를 대체한다.
-    실제 파라미터(데이터셋/셀/사이클 등)는 번호 외엔 CLI로 안 받고
-    parameters.py(FIXED_STEP4_DIAG_*)에서만 읽는다(run_pipeline.py와 동일 원칙).
+함수 이름 규칙:
+  - 그림 함수는 모두 `_plot_step4_`로 시작한다. 한 그림 함수가 부르는 패널 함수는 한 단계까지다.
+  - 계산과 로드 헬퍼는 `_compute_step4_*`, `_load_step4_*`다.
+  - 데이터셋 색은 DATASET_COLORS만 쓴다. 함수 안에 색 딕셔너리를 새로 만들지 않는다.
 """
 
 import argparse
@@ -72,9 +47,7 @@ import logics as L
 _HERE = Path(__file__).resolve().parent
 PROJECT_ROOT = _HERE.parent
 
-# 한국어 폰트 폴백 — 모듈 로드 시 한 번만(2026-10-01, 예전엔 _plot_step4_correlation()
-# 안에만 인라인으로 있었고 흡수해온 tools/ 스크립트마다 똑같은 블록이 또 있었다 —
-# 전부 이 하나로 통합).
+# 한국어 폰트를 모듈을 읽을 때 한 번 정한다.
 for _font in ["Malgun Gothic", "AppleGothic", "NanumGothic", "DejaVu Sans"]:
     try:
         plt.rcParams["font.family"] = _font; break
@@ -82,54 +55,41 @@ for _font in ["Malgun Gothic", "AppleGothic", "NanumGothic", "DejaVu Sans"]:
         continue
 plt.rcParams["axes.unicode_minus"] = False
 
-# 대표 셀(플롯용) — 2_preprocess/preprocess.py의 SAMPLE_IDS와 동일 셀
+# 결과 그림에 쓰는 대표 셀. 2_preprocess/preprocess.py의 SAMPLE_IDS와 같은 셀이다.
 SAMPLE_CELL_IDS = {"MIT": "b1c0", "HUST": "1-1", "TJU": "CY25-05_1-#1", "CALCE": "CS2_8"}
 DATASET_CMAPS   = {"MIT": "Blues", "HUST": "Oranges", "TJU": "Greens", "CALCE": "Purples"}
 DATASET_COLORS  = {"MIT": "#1f77b4", "HUST": "#d55e00", "TJU": "#2ca02c", "CALCE": "#9467bd"}
-# hi_segment_viz.py에서 합류 — MIT/HUST 실선, TJU/CALCE 점선(시나리오 오버레이 전용)
+# 오버레이 그림의 데이터셋별 선 모양. MIT와 TJU는 실선, HUST와 CALCE는 점선이다.
 DATASET_LINESTYLE = {"MIT": "-", "HUST": "--", "TJU": "-", "CALCE": "--"}
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Step4 진단 플롯 공용 — tools/plot_cell_cycles.py+plot_cycle_segments.py+
-# plot_all_mit_cells.py 흡수(2026-10-01, 1단계). 세 스크립트 다 _4_data_hi/clean
-# (전처리 후, constants.MIT_DIR 등)이 아니라 _1_data_unified(전처리 **전** 원본)를
-# 읽는다 — plot_cell_cycles가 2_preprocess/outputs/shape_outlier_report.csv(어떤
-# 사이클이 전처리에서 걸러졌는지)를 원본 위에 겹쳐 그리는 용도라 의도적으로 다른
-# 디렉터리다. 각 파일이 따로 갖고 있던 하드코딩 경로 딕셔너리 3개를 함수 하나로
-# 합치면서, 로컬에 없으면 EXTERNAL_DATA_ROOT(D:)로 폴백하는 기존 관례
-# (2_preprocess/preprocess.py)도 같이 적용했다 — 옛 3개 스크립트는 로컬 전용
-# 하드코딩이라 MIT/HUST가 D:로 옮겨간 뒤로는 애초에 못 찾고 있었다.
+# Step4 진단 그림 공용.
+# 진단 그림은 _4_data_hi/clean(전처리 후)이 아니라 _1_data_unified(전처리 전 원본)를 읽는다.
+# 전처리에서 걸러질 사이클을 원본 곡선 위에 표시하려는 것이다.
 def _resolve_step4_dataset_dir(dataset: str) -> Path:
-    """_1_data_unified 원본(대용량)이 로컬에 없을 수 있음 — 이 경우 외부 드라이브로
-    폴백(2_preprocess/preprocess.py::_resolve_unified_src와 동일 관례, 2026-10-01
-    plot.py에도 적용). 1단계 흡수 당시엔 옛 tools/ 3개 스크립트의 로컬 전용
-    하드코딩을 그대로 옮겼는데, 실제로 MIT/HUST가 로컬(C:)엔 더 이상 없고
-    D:(EXTERNAL_DATA_ROOT)에만 있어서 못 찾고 있었다(REFACTORING.md 2026-10-01
-    "발견(수정 안 함)" 항목 — 이번에 바로 그 항목을 고친 것)."""
+    """데이터셋의 _1_data_unified 원본 폴더를 돌려준다.
+
+    로컬(PROJECT_ROOT)에 없으면 외부 드라이브(EXTERNAL_DATA_ROOT)의 경로를 준다.
+    2_preprocess/preprocess.py의 _resolve_unified_src와 같은 규칙이다.
+    """
     local = PROJECT_ROOT / "_1_data_unified" / dataset
     if local.exists():
         return local
     return EXTERNAL_DATA_ROOT / "_1_data_unified" / dataset
 STEP4_OUTLIER_CSV = PROJECT_ROOT / "2_preprocess" / "outputs" / "shape_outlier_report.csv"
 STEP4_MANUAL_OUTLIER_CSV = PROJECT_ROOT / "2_preprocess" / "manual_outliers.csv"
-STEP_DIR = _HERE  # 산출물 저장 위치(4_hi_analysis/cell/, 4_hi_analysis/segment/) —
-                  # 옛 tools/ 스크립트는 한 단계 더 깊어서 parent.parent였지만
-                  # 여기선 이 파일 자체가 이미 4_hi_analysis/ 안에 있다.
+STEP_DIR = _HERE  # 진단 그림 저장 위치의 부모(4_hi_analysis/cell/, 4_hi_analysis/segment/)
 
-CYCLE_RANK_CMAP = "RdYlGn_r"  # 사이클 진행(초기=초록→말기=빨강) — plot_cell_cycles.py/
-                              # plot_cycle_segments.py 둘 다 인라인으로 같은 값을 썼다.
+CYCLE_RANK_CMAP = "RdYlGn_r"  # 사이클 진행을 나타내는 색. 초기는 초록, 말기는 빨강
 
-# matplotlib의 pyplot 전역 상태(plt.figure/plt.savefig가 암묵적으로 참조하는
-# "현재 figure")는 스레드 세이프하지 않다(공식 문서에 명시된 제약) —
-# _plot_step4_dataset_cell_cycle_overlay가 ThreadPoolExecutor로 여러 셀을
-# 동시에 그릴 때 이 락으로 "그림 그리기+저장" 구간만 직렬화한다(데이터 로드/
-# 계산은 계속 병렬). 2026-10-01, 실측으로 레이스(RendererAgg 에러) 확인 후 추가.
+# pyplot의 전역 상태("현재 figure")는 스레드 안전하지 않다.
+# _plot_step4_dataset_cell_cycle_overlay가 여러 셀을 스레드로 동시에 그릴 때 이 락으로
+# 그림 생성부터 저장까지만 한 번에 하나씩 하게 한다. 데이터 로드와 계산은 병렬로 돈다.
+# 락이 없으면 RendererAgg 오류가 난다.
 _STEP4_PLOT_LOCK = threading.Lock()
 
-# SOC-zone 배경 밴드 색상(plot_cycle_segments.py 전용) — STEP4_ 접두사는 다른 세그먼트
-# 이름 목록과 혼동하지 않기 위한 것. 옛 3구간(0~40/40~70/70~100%)
-# 스킴 — 지금 파이프라인의 정식 q_frac_ref 6-시나리오와는 별개(이 진단 플롯
-# 전용 간이 구간).
+# 진단 그림 3번(_plot_step4_cycle_segments) 전용 배경 밴드.
+# q_frac 0.4와 0.7에서 나눈 3구간 스케치다. 세그멘터 q_frac_ref의 실제 세그먼트와는 무관하다.
 _STEP4_SEG_BOUNDS = [0.0, 0.4, 0.7, 1.0]
 STEP4_CHG_ZONE_COLORS = [
     ("#f9e79f", "Chg SoC 0~30%"),
@@ -142,15 +102,21 @@ STEP4_DIS_ZONE_COLORS = [
     ("#f9e79f", "Dis SoC 0~30%"),
 ]
 
-# _plot_step4_axis_aware_cycle_segments 전용(2026-10-05) — 시나리오마다 다른 색
-# 계열(순서대로 순환)을 배정하고, 같은 시나리오 안의 세그먼트는 순서에 따라
-# 옅음→진함 그라데이션을 준다(scenario_id % len(...)로 색 계열 선택).
+# 진단 그림 4번(_plot_step4_axis_aware_cycle_segments) 전용 색 계열.
+# 방향마다 계열 하나를 쓴다(scenario_id 0=충전은 Blues, 1=방전은 Oranges). 같은 방향 안의
+# 세그먼트는 위치 순서대로 옅은 색에서 진한 색으로 칠한다.
 _STEP4_SEG_CMAPS = [plt.cm.Blues, plt.cm.Oranges, plt.cm.Greens,
                     plt.cm.Purples, plt.cm.Reds, plt.cm.YlOrBr]
 
 
 def _plot_step4_correlation_heatmap_panel(ax, keys, title, corr_df, hi_labels: dict, datasets=("MIT", "HUST")):
-    """단일 히트맵. |ρ| 평균 내림차순 정렬."""
+    """HI 키 묶음 하나의 상관 히트맵을 ax에 그린다. 행은 데이터셋, 열은 HI다.
+
+    HI는 데이터셋 평균 |ρ|가 큰 순서로 놓는다.
+
+    Returns:
+        (이미지 객체, 정렬된 HI 키 목록). corr_df에 해당 키가 없으면 (None, []).
+    """
     avail = [k for k in keys if k in corr_df.index]
     if not avail:
         ax.set_title(title, fontsize=8); ax.axis("off"); return None, []
@@ -183,12 +149,17 @@ def _plot_step4_correlation_heatmap_panel(ax, keys, title, corr_df, hi_labels: d
 def _plot_step4_correlation(corr_df: pd.DataFrame, df: pd.DataFrame,
                      out_path: Path, hi_groups: dict, hi_labels: dict,
                      hi_group_tag: dict, n_top: int = 4, datasets: list | None = None):
+    """상관 히트맵과 상위 HI 산점도를 한 그림(hi_correlation.png)으로 저장한다.
+
+    위쪽은 세그먼트 이름(chg, dis)마다 한 행이고 행마다 Stat, Diff, LFP 히트맵 3개다.
+    맨 아래 행은 평균 |ρ|가 큰 HI n_top개의 HI-용량 산점도다(데이터셋별 한 줄).
+    """
     datasets = list(datasets) if datasets is not None else ["MIT", "HUST"]
     df = df.copy()
     df["dataset"] = df["dataset"].replace("MIT_MAT", "MIT")
 
-    # ── 레이아웃: Global + N segment rows + scatter ───────────────────────
-    # 각 세그먼트 행: [Stat | Diff | LFP] 3 sub-panels
+    # ── 레이아웃: 세그먼트 행 n_segs개 + 산점도 행 1개 ────────────────────
+    # 세그먼트 행은 [Stat | Diff | LFP] 패널 3개다.
     _segs_for_plot = [k.split(" — ")[0] for k in hi_groups if k.endswith("— Stat")]
     n_segs = len(_segs_for_plot)
     n_seg_hi = n_segs * (len(STAT_KEYS) + len(DIFF_KEYS) + len(LFP_KEYS) + len(MORPH_KEYS))
@@ -203,8 +174,7 @@ def _plot_step4_correlation(corr_df: pd.DataFrame, df: pd.DataFrame,
         hspace=0.60,
     )
 
-    # ── 행 0–(N-1): 세그먼트별 3 sub-panels (HI_GROUPS 기반 동적 생성, 완전 사이클
-    # Global HI는 2026-09-28부로 계산 자체를 안 하므로 그 행도 같이 없앴다) ───────
+    # ── 행 0..n_segs-1: 세그먼트별 히트맵 3개 ─────────────────────────────
     seg_rows = [
         (seg, seg, row_idx)
         for row_idx, seg in enumerate(_segs_for_plot)
@@ -226,18 +196,12 @@ def _plot_step4_correlation(corr_df: pd.DataFrame, df: pd.DataFrame,
             if im_s is not None and ref_im is None:
                 ref_im = im_s
 
-    # ── 공유 컬러바 ── 이 시점의 fig.get_axes()는 전부 Global+세그먼트 히트맵
-    # (산점도 axes는 아직 생성 전) — 예전엔 n_segs=6(qfrac 계열) 기준 [:7]로
-    # 하드코딩돼 있었는데, random/random_grid(assign="none")처럼 n_segs=2인
-    # 축에서는 무해했지만 우연히 맞았을 뿐이라 명시적으로 전체를 쓰도록 고침.
+    # ── 공유 컬러바. 이 시점의 fig.get_axes()는 모두 히트맵이다(산점도는 아직 없다) ──
     if ref_im is not None:
         cbar = plt.colorbar(ref_im, ax=fig.get_axes(), shrink=0.25, pad=0.01)
         cbar.set_label("Spearman ρ", fontsize=10)
 
-    # ── 마지막 행: 상위 HI 산점도 ── gs_main은 n_segs+1행(0..n_segs-1=세그먼트,
-    # 마지막=산점도, 2026-09-28 Global 행 제거로 한 칸씩 당겨짐)이라 마지막 행
-    # 인덱스는 n_segs(지금은 방향 2개). 예전엔 6-시나리오 축 기준 7로 하드코딩돼 있어
-    # n_segs가 다른 축에서 GridSpec 범위를 벗어나 IndexError가 났다(2026-08-15).
+    # ── 마지막 행(인덱스 n_segs): 상위 HI 산점도 ─────────────────────────
     abs_mean = corr_df.abs().mean(axis=1).fillna(0).sort_values(ascending=False)
     top_his  = abs_mean.index[:n_top].tolist()
 
@@ -282,7 +246,10 @@ def _plot_step4_correlation(corr_df: pd.DataFrame, df: pd.DataFrame,
 def _plot_step4_sample_hi_trend(df: pd.DataFrame, corr_df: pd.DataFrame, out_dir: Path,
                      hi_labels: dict, hi_group_tag: dict,
                      datasets: list | None = None) -> None:
-    """대표 셀 상위 HI 사이클 추이."""
+    """대표 셀에서 평균 |ρ| 상위 HI 4개의 사이클별 추이를 sample_hi_trend.png로 저장한다.
+
+    행은 데이터셋(대표 셀 하나씩), 열은 HI다. 점 색은 용량이다.
+    """
     datasets = list(datasets) if datasets is not None else ["MIT", "HUST"]
     SAMPLES = {ds: SAMPLE_CELL_IDS[ds] for ds in datasets}
     CMAPS   = {ds: DATASET_CMAPS[ds] for ds in datasets}
@@ -333,14 +300,12 @@ def _plot_step4_sample_hi_trend(df: pd.DataFrame, corr_df: pd.DataFrame, out_dir
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 세그먼트별 HI 열화 추이 / 시나리오 오버레이 — hi_segment_viz.py에서 합류
-# (2026-09-29, 원본 파일은 삭제). HI_GROUPS를 모듈 전역으로 import하지 않고
-# hi_groups 인자로 받는 것도 위와 동일한 이유(stale-import 방지).
+# 세그먼트별 HI 열화 추이 / 방향 오버레이
 # ─────────────────────────────────────────────────────────────────────────────
 
 _CAT_PREFIXES = ("stat_", "diff_", "lfp_", "morph_")
 
-# 카테고리 메타
+# 카테고리별 (그룹 이름, 그림 제목, 저장 파일 이름). 추이 그림용과 오버레이 그림용이다.
 CATEGORIES = [
     ("Stat",  "카테고리 A: 통계 기반 (S01–S20)",         "hi_segment_trend_stat.png"),
     ("Diff",  "카테고리 B: 미분 기반 (D01–D20)",         "hi_segment_trend_diff.png"),
@@ -354,7 +319,7 @@ OVERLAY_CATEGORIES = [
     ("Morph", "카테고리 D: 형태학적 거리 (M01–M06)",    "hi_overlay_morph.png"),
 ]
 
-# 방향별 색상 팔레트 (dis=파랑 계열, chg=주황 계열)
+# 방향별 색. dis는 파랑 계열, chg는 주황 계열이다. 같은 방향의 이름이 여럿이면 차례로 쓴다.
 _DIS_SHADES = ["#AED6F1", "#5DADE2", "#2471A3", "#1A5276", "#0E3460",
                "#7FB3D3", "#3498DB", "#1F618D"]
 _CHG_SHADES = ["#FAD7A0", "#F0A500", "#E67E22", "#CA6F1E", "#7D3C98",
@@ -362,12 +327,10 @@ _CHG_SHADES = ["#FAD7A0", "#F0A500", "#E67E22", "#CA6F1E", "#7D3C98",
 
 
 def _compute_step4_plain_label(key: str) -> str:
-    """HI 컬럼 이름에서 직관적인 스네이크 표기 라벨 추출.
+    """HI 열 이름에서 카테고리 접두사와 방향 접미사(_chg, _dis)를 떼어 짧은 라벨을 만든다.
 
     stat_v_mean_cw_dis → v_mean_cw
     lfp_inflect_v_chg  → inflect_v
-    (2026-12-06 R9: 세그먼트 접미사가 옛 2단어(_dis_hi)에서 방향 1단어(_dis)로 바뀌었는데
-    rsplit("_", 2)를 그대로 써서 v_mean_cw → v_mean처럼 HI 이름 끝 단어가 잘리던 버그 수정)
     """
     for prefix in _CAT_PREFIXES:
         if key.startswith(prefix):
@@ -380,17 +343,16 @@ def _compute_step4_plain_label(key: str) -> str:
 
 
 def _compute_step4_seg_meta(hi_groups: dict, category: str) -> tuple:
-    """hi_groups에서 활성 세그먼트 목록과 시각화 메타(색상/레이블) 동적 생성.
+    """hi_groups에서 그 카테고리의 세그먼트 이름 목록과 그림용 색, 라벨을 만든다.
 
-    q_frac_ref(dis_hi/mid/lo, chg_lo/mid/hi) 세그먼트 이름 기준으로 동작.
+    세그먼트 이름은 지금 chg, dis 둘이다. 이름이 dis로 시작하면 파랑, chg로 시작하면 주황이다.
 
-    Returns
-    -------
-    seg_order    : list[str]        활성 세그먼트 이름 목록 (dis 먼저, chg 다음)
-    seg_row_bg   : list[str]        행 배경색 (dis=청, chg=주황)
-    seg_row_label: list[str]        행 레이블 (세그먼트 이름 그대로)
-    scen_colors  : dict[str, str]   세그먼트별 색상 hex
-    scen_labels  : dict[str, str]   세그먼트별 범례 레이블
+    Returns:
+        (seg_order, seg_row_bg, seg_row_label, scen_colors, scen_labels).
+        seg_order는 hi_groups에 나온 순서의 세그먼트 이름 목록.
+        seg_row_bg는 행 배경색 목록, seg_row_label은 행 라벨 목록(세그먼트 이름 그대로).
+        scen_colors는 {세그먼트 이름: 색}, scen_labels는 {세그먼트 이름: 범례 라벨}.
+        해당 카테고리가 없으면 모두 비어 있다.
     """
     seg_order = list(dict.fromkeys(
         g.split(" — ")[0] for g in hi_groups if f" — {category}" in g
@@ -417,7 +379,7 @@ def _compute_step4_seg_meta(hi_groups: dict, category: str) -> tuple:
 
 
 def _plot_step4_segment_hi_trend_panel(ax, df, hi_key):
-    """단일 (세그먼트, HI) 산점도 + 셀별 궤적."""
+    """HI 열 하나의 용량 대비 산점도와 셀별 궤적을 ax에 그린다. 색은 데이터셋이다."""
     any_data = False
     for ds, color in DATASET_COLORS.items():
         sub = df[df["dataset"] == ds][["cell_id", hi_key, "capacity_Ah"]].dropna()
@@ -439,9 +401,9 @@ def _plot_step4_segment_hi_trend_panel(ax, df, hi_key):
 
 def _plot_step4_segment_hi_trend(df: pd.DataFrame, out_path: Path,
                           category: str, cat_title: str, hi_groups: dict):
-    """N구간 × M HI 그리드 -한 카테고리(Stat/Diff/LFP/Morph).
+    """한 카테고리(Stat/Diff/LFP/Morph)의 HI 열화 추이를 격자 그림으로 저장한다.
 
-    세그먼트 이름은 hi_groups에서 동적 추출한다.
+    행은 세그먼트 이름(chg, dis), 열은 HI, 가로축은 용량이다. 세그먼트 이름은 hi_groups에서 얻는다.
     """
     df = df.copy()
     df["dataset"] = df["dataset"].replace("MIT_MAT", "MIT")
@@ -517,11 +479,10 @@ def _plot_step4_segment_hi_trend(df: pd.DataFrame, out_path: Path,
 
 def _plot_step4_segment_hi_overlay(df: pd.DataFrame, out_path: Path,
                              category: str, cat_title: str, hi_groups: dict) -> None:
-    """한 서브플랏에 1 HI의 N개 시나리오 열화 추이를 동시 표시.
+    """한 카테고리의 HI마다 방향별(chg, dis) 열화 추이를 한 패널에 겹쳐 그려 저장한다.
 
-    세그먼트 이름은 hi_groups에서 동적 추출한다.
-    dis 계열: 파란 계열 / chg 계열: 주황 계열 (팔레트 자동 배정)
-    MIT = 실선 / HUST = 점선
+    패널 하나가 HI 하나다. 셀별 궤적은 옅게, 용량 구간별 중앙값 추세는 굵게 그린다.
+    dis는 파랑 계열, chg는 주황 계열이다. 선 모양은 DATASET_LINESTYLE을 따른다.
     """
     df = df.copy()
     df["dataset"] = df["dataset"].replace("MIT_MAT", "MIT")
@@ -652,25 +613,22 @@ def _plot_step4_segment_hi_overlay(df: pd.DataFrame, out_path: Path,
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Step4 진단 플롯 — tools/plot_cell_cycles.py 흡수(2026-10-01, 1단계)
+# Step4 진단 그림
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _load_step4_cell_pkl(pkl_path: Path) -> tuple:
-    """원본(전처리 전) 셀 pkl 로드. 반환: (meta, cycles_df)."""
+    """전처리 전 원본 셀 pkl을 읽어 (meta, cycles_df)를 돌려준다."""
     with open(pkl_path, "rb") as f:
         raw = pickle.load(f)
     return raw["meta"], raw["cycles"]
 
 
 def _compute_step4_qfrac(phase_df: pd.DataFrame):
-    """phase(충전 또는 방전) 구간의 누적 전하량 비율(q_frac) 계산 — 옛
-    plot_cell_cycles.py::compute_qfrac와 plot_cycle_segments.py::compute_seg_times가
-    각자 구현하던 같은 전하량 적분(2026-10-01, 하나로 통합). 포인트가 10개 미만이거나
-    총 전하량이 0.05Ah 미만이면 None(두 원본 함수의 조기 종료 조건 그대로).
+    """충전 또는 방전 한 구간의 누적 전하량 비율(q_frac)을 계산한다.
 
-    반환: (t, q_frac, v, q_tot) — t/q_frac/v는 원본 포인트 배열, q_tot은 스칼라.
-    오버레이 플롯(_plot_step4_cell_cycle_overlay_panel)은 q_frac/v만, 세그먼트
-    밴드 플롯(_plot_step4_cycle_segments)은 t/q_tot까지 전부 쓴다.
+    Returns:
+        (t, q_frac, v, q_tot). t, q_frac, v는 점별 배열이고 q_tot은 구간 총 전하량(Ah)이다.
+        점이 10개 미만이거나 총 전하량이 0.05 Ah 미만이면 None이다.
     """
     if len(phase_df) < 10:
         return None
@@ -688,13 +646,16 @@ def _compute_step4_qfrac(phase_df: pd.DataFrame):
 def _load_step4_flagged_cycles(dataset: str, cell_id: str, z_thresh: float,
                                 dev_thresh: dict, maxdev_thresh: dict,
                                 flat_thresh: dict, fhigh_thresh: dict) -> tuple:
-    """2_preprocess 형상-이상치 진단 CSV(STEP4_OUTLIER_CSV)에서 제거 후보 사이클을
-    phase별 집합으로 반환. 조건(넷 중 하나라도 충족):
-      - 전체 형상 붕괴 : z     > z_thresh AND dev     > dev_thresh[phase]
-      - 국소 돌출/글리치: z_max > z_thresh AND max_dev > maxdev_thresh[phase]
-      - 전체 평탄선     : v_span    < flat_thresh[phase]    (값>0 일 때만)
-      - 3.6V 체류형     : frac_high > fhigh_thresh[phase]   (값>0 일 때만)
-    반환: ({"discharge": set(...), "charge": set(...)}, csv_존재_여부).
+    """전처리의 형상 이상치 CSV(STEP4_OUTLIER_CSV)에서 이 셀의 제거 후보 사이클을 고른다.
+
+    다음 넷 중 하나라도 맞으면 후보다. 뒤의 둘은 임계값이 0보다 클 때만 본다.
+      - 전체 형상 붕괴:   z > z_thresh 이고 dev > dev_thresh[phase]
+      - 국소 돌출:        z_max > z_thresh 이고 max_dev > maxdev_thresh[phase]
+      - 전체 평탄선:      v_span < flat_thresh[phase]
+      - 3.6V 체류형:      frac_high > fhigh_thresh[phase]
+
+    Returns:
+        ({"discharge": 사이클 집합, "charge": 사이클 집합}, CSV가 있는지 여부).
     """
     empty = {"discharge": set(), "charge": set()}
     if not STEP4_OUTLIER_CSV.exists():
@@ -721,9 +682,11 @@ def _load_step4_flagged_cycles(dataset: str, cell_id: str, z_thresh: float,
 
 
 def _load_step4_manual_flags(dataset: str, cell_id: str) -> dict:
-    """사람이 손으로 적은 강제 제거 목록(STEP4_MANUAL_OUTLIER_CSV)을 phase별
-    집합으로 반환 — 지표 임계로 못 잡거나 과하게 잡히는 개별 사이클을
-    (dataset,cell_id,phase,cycle)로 지정하면 임계와 무관하게 항상 반영된다."""
+    """손으로 적은 제거 목록(STEP4_MANUAL_OUTLIER_CSV)에서 이 셀의 사이클을 phase별 집합으로 읽는다.
+
+    CSV의 행은 dataset,cell_id,phase,cycle 순이고 첫 줄은 헤더다. 임계값으로 잡히지 않는
+    개별 사이클을 지정하는 데 쓴다. 파일이 없으면 빈 집합이다.
+    """
     manual = {"discharge": set(), "charge": set()}
     if not STEP4_MANUAL_OUTLIER_CSV.exists():
         return manual
@@ -749,9 +712,11 @@ def _load_step4_manual_flags(dataset: str, cell_id: str) -> dict:
 
 def _plot_step4_cell_cycle_overlay_panel(ax, df, cycles, phase, cmap, norm,
                                           flagged=None) -> None:
-    """한 phase(충전 또는 방전)의 전체 사이클 V-q_frac 오버레이를 ax 하나에 그림
-    (2단계 — _plot_step4_cell_cycle_overlay가 호출). flagged(제거 후보 사이클
-    집합)는 굵은 검은선으로 맨 위에 강조."""
+    """충전 또는 방전의 전체 사이클 V-q_frac 곡선을 ax 하나에 겹쳐 그린다.
+
+    선 색은 사이클 순서다. flagged에 든 제거 후보 사이클은 굵은 검은 선으로 맨 위에 그린다.
+    _plot_step4_cell_cycle_overlay가 부르는 패널 함수다.
+    """
     flagged = flagged or set()
     rank_of = {cyc: rank for rank, cyc in enumerate(cycles)}
     groups = df[df["phase"] == phase].groupby("cycle")
@@ -795,16 +760,23 @@ def _plot_step4_cell_cycle_overlay(
     flat_thresh: dict | None = None,
     fhigh_thresh: dict | None = None,
 ) -> Path:
-    """셀 하나의 전체 사이클을 한 그림(1단계)으로 — 위: 사이클별 방전 용량
-    (열화 곡선, 제거 후보는 검은 X), 아래: 전체 사이클 방전/충전 V-q_frac
-    오버레이(좌/우, 초기=초록→말기=빨강, 제거 후보는 굵은 검은선). 옛
-    tools/plot_cell_cycles.py::main() — 구조·출력 파일명 그대로 유지.
+    """진단 그림 1번. 셀 하나의 전체 사이클을 한 그림으로 저장한다.
 
-    `z_thresh`/`dev_thresh`/`maxdev_thresh`는 2_preprocess 형상-이상치 진단과
-    연동된 제거 후보 표시 임계값(parameters.py의 FIXED_STEP4_DIAG_*가 기본값
-    공급원). `flat_thresh`/`fhigh_thresh`는 원본부터 "기본 비활성"(0.0=끔)이라
-    parameters.py로 승격하지 않고 함수 기본값 그대로 둠 — 필요하면 호출부에서
-    직접 넘긴다.
+    위 패널은 사이클별 방전 용량이고 제거 후보는 검은 X로 표시한다. 아래 두 패널은 방전과
+    충전의 전체 사이클 V-q_frac 오버레이다. 초기 사이클은 초록, 말기는 빨강이고 제거 후보는
+    굵은 검은 선이다. 4_hi_analysis/cell/cell_cycles_{dataset}_{cell_id}.png로 저장한다.
+
+    Args:
+        z_thresh, dev_thresh, maxdev_thresh: 제거 후보를 고르는 임계값. main()은
+            parameters.py의 FIXED_STEP4_DIAG_* 값을 넘긴다.
+        flat_thresh, fhigh_thresh: 평탄선, 3.6V 체류 조건의 임계값. 기본 0.0은 조건을 끈다.
+            parameters.py에는 없으므로 쓰려면 호출부에서 직접 넘긴다.
+
+    Returns:
+        저장한 그림의 경로.
+
+    Raises:
+        FileNotFoundError: 셀 pkl이 없을 때.
     """
     dev_thresh = dev_thresh or {"discharge": 0.25, "charge": 0.07}
     maxdev_thresh = maxdev_thresh or {"discharge": 0.40, "charge": 0.25}
@@ -839,9 +811,8 @@ def _plot_step4_cell_cycle_overlay(
     out_dir.mkdir(exist_ok=True)
     out = out_dir / f"cell_cycles_{dataset.lower()}_{cell_id}.png"
 
-    # matplotlib pyplot 전역 상태는 스레드 세이프하지 않다 — 이 구간(그림 생성~저장)만
-    # _STEP4_PLOT_LOCK으로 직렬화한다(위 상수 docstring/_plot_step4_dataset_cell_cycle_overlay
-    # 참고). 데이터 로드·필터링(위쪽)은 락 밖이라 계속 병렬로 돈다.
+    # 그림 생성부터 저장까지만 _STEP4_PLOT_LOCK으로 묶는다. 위의 데이터 로드와 필터링은
+    # 락 밖이라 스레드끼리 병렬로 돈다.
     with _STEP4_PLOT_LOCK:
         fig = plt.figure(figsize=(14, 8), constrained_layout=True)
         gs = fig.add_gridspec(2, 2, height_ratios=[1, 2])
@@ -893,11 +864,10 @@ def _plot_step4_cell_cycle_overlay(
 
 
 def _plot_step4_dataset_cell_cycle_overlay(dataset: str, n_workers: int = 1) -> None:
-    """데이터셋 전체 셀에 대해 `_plot_step4_cell_cycle_overlay`를 한 번씩 호출
-    (1단계 — "데이터셋 전체 셀" → "셀 하나"의 2단계 구조 그 자체). 옛
-    tools/plot_all_mit_cells.py — subprocess로 plot_cell_cycles.py를 셀마다 새
-    프로세스로 띄우던 걸 프로세스 내 직접 호출(ThreadPoolExecutor)로 교체해
-    훨씬 가볍다(프로세스 기동 비용 제거, matplotlib Agg 백엔드라 스레드로 안전).
+    """진단 그림 2번. 데이터셋의 모든 셀에 _plot_step4_cell_cycle_overlay를 한 번씩 돌린다.
+
+    ThreadPoolExecutor로 n_workers개 스레드에서 실행한다. 그리는 구간은 _STEP4_PLOT_LOCK이
+    한 번에 하나씩으로 묶는다. 실패한 셀은 건너뛰고 끝에 목록을 출력한다.
     """
     data_dir = _resolve_step4_dataset_dir(dataset)
     cells = sorted(p.stem for p in data_dir.glob("*.pkl"))
@@ -929,9 +899,16 @@ def _plot_step4_dataset_cell_cycle_overlay(dataset: str, n_workers: int = 1) -> 
 
 def _plot_step4_segment_bands_panel(ax, t, boundary_times, seg_defs,
                                      label_top: bool = False) -> None:
-    """세그먼트 배경 밴드 + 경계선 하나를 ax에 그림(2단계 — SOC-zone 음영,
-    `_plot_step4_cycle_segments`가 V/I 패널 각각에 대해 호출). boundary_times는
-    [t_0.4, t_0.7](옛 3구간 스킴 경계)."""
+    """한 구간(충전 또는 방전)의 3구간 배경 밴드와 경계선을 ax에 그린다.
+
+    _plot_step4_cycle_segments가 V 패널과 I 패널에 각각 부른다.
+
+    Args:
+        t: 그 구간의 시각 배열.
+        boundary_times: q_frac이 0.4, 0.7이 되는 시각 두 개.
+        seg_defs: 밴드별 (색, 라벨) 목록.
+        label_top: True면 밴드 위쪽에 라벨을 적는다.
+    """
     t_bounds = [t[0]] + list(boundary_times) + [t[-1]]
     for i, (color, label) in enumerate(seg_defs):
         t0, t1 = t_bounds[i], t_bounds[i + 1]
@@ -947,10 +924,13 @@ def _plot_step4_segment_bands_panel(ax, t, boundary_times, seg_defs,
 
 
 def _plot_step4_cycle_segments(dataset: str, cell_id: str, cycle: int) -> Path:
-    """사이클 하나의 충전→방전 세그먼트를 3행 그림(1단계)으로 — 위: V-vs-time_s
-    (SOC-zone 밴드), 중간: I-vs-time_s(〃), 아래: 전 사이클 방전 용량 열화 곡선
-    (선택 사이클 강조). 옛 tools/plot_cycle_segments.py::main() — 구조·출력
-    파일명 그대로 유지."""
+    """진단 그림 3번. 사이클 하나의 충전과 방전을 3행 그림으로 저장한다.
+
+    위는 V-시간, 가운데는 I-시간이고 둘 다 배경에 3구간 밴드를 칠한다. 아래는 전 사이클
+    방전 용량 곡선이고 선택한 사이클을 강조한다. 밴드는 _STEP4_SEG_BOUNDS로 나눈 스케치라서
+    실제 세그먼트 경계가 아니다. 실제 경계는 4번(_plot_step4_axis_aware_cycle_segments)이 그린다.
+    4_hi_analysis/segment/segment_{dataset}_{cell_id}_cycle{cycle}.png로 저장한다.
+    """
     data_dir = _resolve_step4_dataset_dir(dataset)
     pkl_path = data_dir / f"{cell_id}.pkl"
     if not pkl_path.exists():
@@ -974,8 +954,10 @@ def _plot_step4_cycle_segments(dataset: str, cell_id: str, cycle: int) -> Path:
     dis_df = cyc_df[cyc_df["phase"] == "discharge"]
 
     def _seg_times(phase_df):
-        """_compute_step4_qfrac 결과에서 _STEP4_SEG_BOUNDS 경계 시각만 뽑아낸다
-        — (t, q_tot, [t_0.4, t_0.7]) 형태로, 옛 compute_seg_times()의 반환과 동일."""
+        """q_frac이 _STEP4_SEG_BOUNDS의 안쪽 경계에 닿는 시각을 구한다.
+
+        (t, q_tot, [t_0.4, t_0.7])을 돌려준다. 구간이 너무 짧으면 None이다.
+        """
         result = _compute_step4_qfrac(phase_df)
         if result is None:
             return None
@@ -1103,18 +1085,17 @@ def _plot_step4_cycle_segments(dataset: str, cell_id: str, cycle: int) -> Path:
 
 
 def _plot_step4_axis_aware_cycle_segments(dataset: str, cell_id: str, cycle: int) -> Path:
-    """사이클 하나의 충전/방전 구간을, **지금 활성화된 `P.FIXED_SEG_AXIS` +
-    `P.ACTIVE_AXIS_CONFIG`로 실제 세그멘터**(`get_segmenter(...)._extract`)를 돌려
-    진짜 세그먼트 경계를 그린다. 옵션 3(`_plot_step4_cycle_segments`)은 하드코딩된
-    `_STEP4_SEG_BOUNDS=[0,0.4,0.7,1.0]`(범용 3-zone 근사 스케치)를 쓰기 때문에
-    `assign="none"`(no_scen)처럼 존 구조 자체가 달라지는 축 변형을 반영하지
-    못한다 — 이 함수는 공식 생성 경로(`get_segmenter`)를 그대로 써서 그 문제를
-    피한다(2026-10-05 신설, no_scen 검증 중 발견).
+    """진단 그림 4번. 사이클 하나에 지금 설정의 세그멘터가 만드는 실제 세그먼트를 그린다.
 
-    세그먼트 경계(q_frac_lo/hi)는 `segmenter._extract()`가 실제로 반환하는
-    `SegmentRecord.meta`에서 그대로 가져온다 — 축마다 몇 개/어떤 폭의 세그먼트가
-    나오는지까지 정확하다. `scenario_id`별로 색을 칠해 범례에 시나리오 이름을
-    표시한다(no_scen이면 `chg`/`dis` 2개, 정식 축이면 6개)."""
+    `P.FIXED_SEG_AXIS`와 `P.ACTIVE_AXIS_CONFIG`로 세그멘터를 만들어 `_extract`를 직접 돌린다.
+    경계(q_frac_lo, q_frac_hi)는 돌아온 `SegmentRecord.meta`에서 가져오므로 세그먼트 수와
+    폭이 지금 설정을 따른다. 3번 그림은 고정된 3구간 스케치라 이 설정을 반영하지 못한다.
+
+    패널은 위에서부터 V-시간, V-q_frac, |I|-시간이다. 색 계열은 방향(chg, dis)이고 범례에
+    방향 이름을 적는다. 같은 방향 안에서는 위치 순서대로 옅은 색에서 진한 색으로 칠하고
+    순번을 적는다. 4_hi_analysis/segment/axis_segment_{dataset}_{cell_id}_cycle{cycle}.png로
+    저장한다.
+    """
     from common.scenario import get_segmenter
 
     data_dir = _resolve_step4_dataset_dir(dataset)
@@ -1132,8 +1113,10 @@ def _plot_step4_axis_aware_cycle_segments(dataset: str, cell_id: str, cycle: int
     spec = segmenter.get_spec()
 
     def _phase_arrays(phase_df):
-        """_compute_step4_qfrac과 동일 적분(t/v/i/dt/q), q는 비율이 아니라
-        누적 Ah(segmenter._extract가 받는 그대로의 단위)."""
+        """한 구간의 (t, v, |i|, dt, q)를 만든다. 점이 10개 미만이면 None.
+
+        q는 비율이 아니라 누적 Ah다. segmenter._extract가 이 단위로 받는다.
+        """
         if len(phase_df) < 10:
             return None
         t = phase_df["time_s"].values.astype(float)
@@ -1151,10 +1134,11 @@ def _plot_step4_axis_aware_cycle_segments(dataset: str, cell_id: str, cycle: int
                                        -1, cell_id, cycle, 0)[0] if dis_arr else [])
 
     def _segment_colors(records: list) -> dict:
-        """레코드(파이썬 객체 id)별 색 — 시나리오마다 다른 색 계열(파랑/주황/...)을
-        쓰고, 같은 시나리오 안에서는 세그먼트 순서(q_frac_lo 기준)에 따라 옅은색
-        → 진한색으로 그라데이션을 준다. no_scen처럼 한 시나리오에 세그먼트가
-        여러 개 몰려도(원래는 전부 동일 단색) 순서를 눈으로 구분할 수 있다."""
+        """레코드마다 색을 정해 {id(레코드): 색}으로 돌려준다.
+
+        방향(scenario_id)마다 색 계열 하나를 쓴다. 같은 방향 안에서는 q_frac_lo 순서대로
+        옅은 색에서 진한 색으로 바꿔, 한 방향의 여러 세그먼트를 눈으로 구분할 수 있게 한다.
+        """
         by_scen: dict[int, list] = {}
         for rec in sorted(records, key=lambda r: r.meta["q_frac_lo"]):
             by_scen.setdefault(rec.scenario_id, []).append(rec)
@@ -1174,8 +1158,10 @@ def _plot_step4_axis_aware_cycle_segments(dataset: str, cell_id: str, cycle: int
         fontsize=11, fontweight="bold")
 
     def _draw_phase_time(arr, records, t_offset, label, line_color):
-        """V-t/I-t 패널 — 세그먼트 구간(실제 겹침 포함)을 그라데이션 배경으로 칠하고
-        순번을 상단에 적는다."""
+        """V-시간, I-시간 패널에 한 구간의 곡선과 세그먼트 배경을 그리고 끝 시각을 돌려준다.
+
+        세그먼트가 서로 겹치면 겹친 채로 칠한다. 세그먼트 순번을 위쪽에 적는다.
+        """
         if arr is None:
             return t_offset
         t, v, i, dt, q = arr
@@ -1199,9 +1185,11 @@ def _plot_step4_axis_aware_cycle_segments(dataset: str, cell_id: str, cycle: int
         return float(t_shift[-1]) if len(t_shift) else t_offset
 
     def _draw_phase_qfrac(arr, records, x_offset, label, line_color):
-        """V-q_frac 패널("vq curve") — 세그먼트 경계가 q_frac_lo/hi 그 자체라
-        searchsorted 없이 정확하고, 시간축 왜곡(CC/CV 구간별 체류시간 차이) 없이
-        세그먼트 폭이 설계한 그대로(n2 기준 균등) 보인다."""
+        """V-q_frac 패널에 한 구간의 곡선과 세그먼트 배경을 그리고 다음 x 오프셋을 돌려준다.
+
+        가로축이 q_frac이라 경계 q_frac_lo, q_frac_hi를 그대로 쓴다. CC와 CV의 체류 시간
+        차이에 따른 왜곡이 없어서 세그먼트 폭이 설정한 n2대로 균등하게 보인다.
+        """
         if arr is None:
             return x_offset
         t, v, i, dt, q = arr
@@ -1266,12 +1254,12 @@ STEP4_DIAG_PLOTS = {
 
 
 def main() -> None:
-    """Step4 진단 플롯 번호 선택형 진입점 — 옛 tools/plot_cell_cycles.py/
-    plot_cycle_segments.py/plot_all_mit_cells.py 각자의 argparse CLI를 대체한다.
-    CLI는 "어떤 플롯이냐" 번호 하나만 받고, dataset/cell/cycle 등 실제 파라미터는
-    parameters.py(FIXED_STEP4_DIAG_*)에서만 읽는다(run_pipeline.py와 동일 원칙).
+    """진단 그림을 번호로 골라 실행한다.
 
-    실행: python 4_hi_analysis/plot.py <번호>  (인자 없으면 선택 가능한 번호 목록 출력)
+    CLI는 그림 번호 하나만 받는다. 데이터셋, 셀, 사이클 같은 설정은 parameters.py의
+    FIXED_STEP4_DIAG_*에서 읽는다.
+
+    실행: python 4_hi_analysis/plot.py <번호>  (번호를 생략하면 목록만 출력한다)
     """
     parser = argparse.ArgumentParser(description="Step4 진단 플롯 선택 실행")
     parser.add_argument("which", nargs="?", type=int, default=None,
@@ -1303,19 +1291,15 @@ def main() -> None:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 폴더 기반 진입점 — 2026-09-29 신규
+# 결과 그림 진입점 (step_4_result/ 폴더 기반)
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _plot_step4_from_result_dir(step_dir: Path) -> None:
-    """step_4_result/ 폴더 경로 하나만 받아서 그 안의 manifest.json/
-    correlation.csv를 읽고, manifest가 가리키는 캐시에서 df를 로드해 전체
-    플롯(히트맵/산점도/대표 셀 추이/세그먼트별 추이·오버레이)을 다시 그려
-    같은 폴더에 저장한다.
+    """step_4_result/ 폴더 하나로 Step 4 결과 그림 전체를 그려 같은 폴더에 저장한다.
 
-    hi_correlation.py::main()이 추출 직후 이 함수를 자동으로 호출하지만,
-    이 함수 자체는 그 실행과 완전히 독립적으로 폴더 경로만 있으면 언제든
-    재실행할 수 있다(예: 플롯 스타일만 고쳐서 재생성). 산출물 이상탐지는
-    아직 없다 — 보류(다음 라운드, docs/REFACTORING.md 참고).
+    폴더의 manifest.json과 correlation.csv를 읽고, 매니페스트의 cache_path에서 wide df를 읽는다.
+    그리는 것은 상관 히트맵과 산점도, 대표 셀 추이, 카테고리별 세그먼트 추이와 오버레이다.
+    hi_correlation.py의 main()이 끝에서 부른다. 폴더만 있으면 따로 다시 돌릴 수 있다.
     """
     manifest = json.loads((step_dir / "manifest.json").read_text(encoding="utf-8"))
     corr = pd.read_csv(step_dir / "correlation.csv", index_col=0)

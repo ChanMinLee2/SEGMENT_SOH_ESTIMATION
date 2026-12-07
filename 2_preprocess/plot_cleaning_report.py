@@ -1,24 +1,30 @@
-﻿"""
-plot_cleaning_report.py   (plot_dropped_segments.py 스타일 기반)
+﻿"""preprocess.py의 필터1~6이 걸러 내는 사이클과 행을 유형별 그림으로 보여 준다.
 
-preprocess.py [필터1~6] 이 제거·처리한 사이클/행을 유형별로 시각화.
-각 플롯 제목에 [사이클 제거] / [행 제거] / [chg_gap_seg 플래그] 를 명시.
+필터7(형상)은 plot_shape_filter_debug.py가 맡는다. 그림 제목에 처리 방식
+([사이클 제거] / [행 제거] / [chg_gap_seg 플래그])을 적는다.
+
+F1, F3, F4, F6은 preprocess.py의 결과를 읽지 않는다. 전처리 전 pkl을 훑으며 같은 임계값으로
+이 파일 안에서 다시 판정한다. 그래서 preprocess.py와 다음이 다르다.
+  - MIT와 HUST의 로컬 _1_data_unified/만 본다.
+  - F1은 행 수 조건만 본다(discharge가 없는 사이클 조건은 없다).
+  - F4C는 사이클의 최대 dt로 사이클 단위 판정을 한다(preprocess.py는 행 단위).
+  - F5의 밴드는 한 번의 이동 중앙값으로 그린다. --sigma 기본값은 2.5다(preprocess.py는 2.0,
+    두 번 통과). 제거 사이클 표시는 cleaning_report.csv를 따르므로 실제 결과와 같다.
 
 필터 유형:
-  F1  빈 사이클           [사이클 제거]       — charge/discharge < 5행
-  F3  rest 0전류          [행 제거]           — phase=rest && current_A==0.0
-  F4A 방전 단절           [사이클 제거]       — dt.max > max(600s, med×50)
-  F4B 충전 완전중단       [행 제거]           — dtc.max > max(600s, med×50)
-  F4C 충전 CC전환갭       [chg_gap_seg 플래그] — dtc.max > max(120s, med×30)
-  F5  Rolling Median      [사이클 제거]       — 방전용량 시계열 이상치
-  F6  v_end 하한          [사이클 제거]       — 방전 종지전압 < 1.8V
+  F1  빈 사이클           [사이클 제거]        charge/discharge < 5행
+  F3  rest 0전류          [행 제거]            phase=rest && current_A==0.0
+  F4A 방전 단절           [사이클 제거]        dt.max > max(600s, med×50)
+  F4B 충전 완전중단       [행 제거]            dtc.max > max(600s, med×50)
+  F4C 충전 CC전환갭       [chg_gap_seg 플래그]  dtc.max > max(120s, med×30)
+  F5  Rolling Median      [사이클 제거]        방전 용량이 이동 중앙값에서 벗어난 사이클
+  F6  v_end 하한          [사이클 제거]        방전 종지전압 < 1.8V
 
-데이터 소스:
-  F1/F3/F4A/F4B/F4C/F6 : _1_data_unified/ PKL (전처리 前 원본) 병렬 스캔
-  F5                    : 2_preprocess/outputs/cleaning_report.csv +
-                          _1_data_unified/ PKL (용량 시계열)
+데이터:
+  F1/F3/F4A/F4B/F4C/F6 : _1_data_unified/ pkl (전처리 전)
+  F5                    : 2_preprocess/outputs/cleaning_report.csv와 _1_data_unified/ pkl
 
-출력: 2_preprocess/outputs/
+출력: 2_preprocess/outputs/{MMDD}/
   F1_empty.png  F3_rest.png  F4A_dis_gap.png  F4B_chg_stop.png
   F4C_chg_seg.png  F5_rolling.png  F6_vend.png
 
@@ -42,7 +48,7 @@ if hasattr(sys.stdout, "reconfigure"):
 import numpy as np
 import pandas as pd
 
-# numpy 1.x / 2.x pickle 호환성 shim
+# numpy 2.x로 저장한 pkl을 numpy 1.x에서 읽을 수 있게 numpy._core 모듈 이름을 이어 준다.
 try:
     import numpy._core  # noqa: F401
 except ImportError:
@@ -92,6 +98,7 @@ plt.rcParams["axes.unicode_minus"] = False
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _iter_pkls():
+    """MIT, HUST의 전처리 전 pkl을 (데이터셋 이름, 경로)로 차례로 내놓는다."""
     for ds, ddir in [("MIT", MIT_DIR), ("HUST", HUST_DIR)]:
         if not ddir.exists():
             continue
@@ -100,12 +107,14 @@ def _iter_pkls():
 
 
 def _load_pkl(pkl: Path) -> tuple:
+    """셀 pkl을 읽어 (meta, cycles DataFrame)을 돌려준다."""
     with open(pkl, "rb") as f:
         raw = pickle.load(f)
     return raw["meta"], raw["cycles"]
 
 
 def _make_grid(n, ncols=6):
+    """패널 n개가 들어갈 그림과 (nrows, ncols) 모양의 축 배열을 만든다."""
     nrows = max(1, (n + ncols - 1) // ncols)
     fig, axes = plt.subplots(nrows, ncols,
                              figsize=(ncols * 3.2, nrows * 2.6),
@@ -114,11 +123,13 @@ def _make_grid(n, ncols=6):
 
 
 def _hide_empty(axes_2d, n_used):
+    """쓰지 않은 뒤쪽 패널을 숨긴다."""
     for ax in axes_2d.flatten()[n_used:]:
         ax.set_visible(False)
 
 
 def _parse_list(val) -> list:
+    """CSV에 문자열로 저장된 리스트("[1, 2]")를 리스트로 되돌린다. 실패하면 빈 리스트다."""
     if pd.isna(val) or str(val).strip() in ("", "[]"):
         return []
     try:
@@ -128,7 +139,8 @@ def _parse_list(val) -> list:
 
 
 def _dis_tuple(grp):
-    dis = grp[grp["phase"] == "discharge"].sort_values("time_s")
+    """한 사이클의 방전 구간에서 (전압, 시간, dt, |전류|, 용량)을 뽑는다. 5행 미만이면 None."""
+    dis =grp[grp["phase"] == "discharge"].sort_values("time_s")
     if len(dis) < 5:
         return None
     t   = dis["time_s"].values.astype(float)
@@ -140,7 +152,8 @@ def _dis_tuple(grp):
 
 
 def _chg_tuple(grp):
-    chg = grp[grp["phase"] == "charge"].sort_values("time_s")
+    """한 사이클의 충전 구간에서 (전압, 시간, dt, |전류|)를 뽑는다. 5행 미만이면 None."""
+    chg =grp[grp["phase"] == "charge"].sort_values("time_s")
     if len(chg) < 5:
         return None
     tc  = chg["time_s"].values.astype(float)
@@ -155,7 +168,15 @@ def _chg_tuple(grp):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _scan_pkl(args: tuple) -> dict:
-    """단일 PKL 스캔 → 필터별 케이스 dict 반환."""
+    """셀 pkl 하나를 훑어 필터별로 걸리는 사례를 모은다.
+
+    F1이나 F4A에 걸린 사이클은 뒤 필터를 보지 않는다. F4B에 걸리면 F4C는 보지 않는다.
+    방전 행이 5개 미만이거나 용량이 0.05Ah 미만인 사이클은 F4와 F6을 보지 않는다.
+
+    Returns:
+        {"f1", "f4a", "f4b", "f4c", "f6": 사례 dict 목록, "f3": {(ds, cell_id): 행 수},
+         "error": 읽기 실패 메시지 또는 None, "pkl": 파일 이름}.
+    """
     ds, pkl_str = args
     pkl = Path(pkl_str)
     out: dict = {"f1": [], "f3": {}, "f4a": [], "f4b": [], "f4c": [], "f6": [],
@@ -245,6 +266,7 @@ def _scan_pkl(args: tuple) -> dict:
 
 
 def _merge_results(results: list) -> tuple:
+    """셀별 스캔 결과를 필터별로 합친다. 읽기에 실패한 셀은 알리고 건너뛴다."""
     f1: list = []; f3: dict = {}
     f4a: list = []; f4b: list = []; f4c: list = []; f6: list = []
     for r in results:
@@ -266,6 +288,7 @@ def _merge_results(results: list) -> tuple:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _panel_dis(ax, case, vend_line=None):
+    """방전 사이클 하나의 전압(왼쪽 축)과 |전류|(오른쪽 축)를 그린다."""
     t, v, im = case["t"], case["v"], case["i_mag"]
     ax2 = ax.twinx()
     ax.plot(t, v,   color="steelblue", lw=1.0, alpha=0.85)
@@ -279,6 +302,7 @@ def _panel_dis(ax, case, vend_line=None):
 
 
 def _panel_dis_gap(ax, case):
+    """방전 단절 사이클을 점으로 그리고 가장 큰 시간 공백을 빨갛게 칠한다."""
     t, v, im, gi = case["t"], case["v"], case["i_mag"], case["gap_idx"]
     ax2 = ax.twinx()
     ax.scatter(t, v,   c="steelblue", s=2, alpha=0.7, zorder=3)
@@ -297,6 +321,7 @@ def _panel_dis_gap(ax, case):
 
 
 def _panel_chg_gap(ax, case, label_kind):
+    """충전 단절 사이클을 점으로 그리고 가장 큰 시간 공백을 빨갛게 칠한다."""
     tc, vc, ic, gi = case["tc"], case["vc"], case["ic"], case["gap_idx"]
     ax2 = ax.twinx()
     ax.scatter(tc, vc, c="darkorange", s=2, alpha=0.7, zorder=3)
@@ -319,6 +344,7 @@ def _panel_chg_gap(ax, case, label_kind):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def plot_f1(cases):
+    """F1: 빈 사이클마다 셀, 사이클 번호, 행 수를 글상자로 적는다."""
     if not cases:
         print("  [F1] 빈 사이클 없음 (skip)"); return
     ncols = min(6, len(cases))
@@ -344,6 +370,7 @@ def plot_f1(cases):
 
 
 def plot_f3(rest_dict):
+    """F3: 셀별로 제거되는 rest 0전류 행 수를 막대로 그린다."""
     if not rest_dict:
         print("  [F3] rest 0전류 행 없음 (skip)"); return
     rows   = sorted(rest_dict.items(), key=lambda x: -x[1])
@@ -371,6 +398,7 @@ def plot_f3(rest_dict):
 
 
 def plot_f4a(cases):
+    """F4A: 방전 단절 사이클을 공백이 큰 순서로 모두 그린다."""
     if not cases:
         print("  [F4A] 방전 단절 없음 (skip)"); return
     cases_s = sorted(cases, key=lambda x: -x["dt_max"])
@@ -391,6 +419,7 @@ def plot_f4a(cases):
 
 
 def plot_f4b(cases):
+    """F4B: 충전 완전 중단을 셀마다 공백이 가장 큰 사이클 하나씩 그린다."""
     if not cases:
         print("  [F4B] 충전 완전중단 없음 (skip)"); return
     by_cell = {}
@@ -417,6 +446,7 @@ def plot_f4b(cases):
 
 
 def plot_f4c(cases):
+    """F4C: 충전 CC 전환 갭을 셀마다 공백이 가장 큰 사이클 하나씩 그린다."""
     if not cases:
         print("  [F4C] 충전 CC전환갭 없음 (skip)"); return
     by_cell = {}
@@ -443,6 +473,11 @@ def plot_f4c(cases):
 
 
 def plot_f5(window: int, sigma: float, min_std: float, top_n: int):
+    """F5: 용량 이상치 제거가 많은 셀 top_n개의 용량 곡선, 중앙값 밴드, 제거 사이클을 그린다.
+
+    제거 사이클은 cleaning_report.csv에서 읽는다. 밴드는 window, sigma로 여기서 다시 계산한
+    참고용이다.
+    """
     if not REPORT_PATH.exists():
         print(f"  [F5] cleaning_report.csv 없음 (skip): {REPORT_PATH}"); return
     rpt   = pd.read_csv(REPORT_PATH)
@@ -512,6 +547,7 @@ def plot_f5(window: int, sigma: float, min_std: float, top_n: int):
 
 
 def plot_f6(cases):
+    """F6: 종지전압 하한에 걸린 사이클을 셀마다 종지전압이 가장 낮은 것 하나씩 그린다."""
     if not cases:
         print("  [F6] v_end 하한 제거 없음 (skip)"); return
     by_cell = {}
@@ -549,6 +585,7 @@ def plot_f6(cases):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def main():
+    """pkl을 스레드로 나눠 훑은 뒤 그림 7개를 스레드로 나눠 그린다."""
     parser = argparse.ArgumentParser(
         description="preprocess.py 필터별 제거 사이클/행 시각화")
     parser.add_argument("--window",      type=int,   default=11)

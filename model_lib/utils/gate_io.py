@@ -1,14 +1,11 @@
-"""
-model_lib/utils/gate_io.py — SCRModel 게이트 확률 JSON 저장/로드.
+"""SCRModel의 방향 게이트 상태를 JSON으로 저장한다.
 
-2026-09-24: model_lib/legacy/train_scr.py(Stage0, 삭제됨)에서 v4가 실제로 계속 쓰는
-함수들만 옮겨온 것 — 5_train/train.py(저장)가 여기서 import한다. train_scr.py의 나머지(--phase 1/2 CLI,
-Stage0 학습 루프 등)는 git 히스토리에만 남아있다.
+5_train/train.py가 학습이 끝난 뒤 부른다.
+  _save_scen_masks_to_json        : 방향별 gate_prob 순위 전체 (gates/regression_HIs.json).
+  _save_effective_regression_his  : 방향별로 실제 열린 HI (gates/regression_effective_HIs.json).
 
-2026-10-02: 시각화 함수 `_plot_gate_probs`는 5_train/plot.py로 옮겼다 — 이 파일은
-이제 JSON 저장/로드 전용(다른 Step들이 plot.py를 스텝 폴더 로컬로 두는 관례와
-맞추기 위함). train.py는
-`from plot import _plot_gate_probs, _plot_loss_curves`로 가져다 쓴다.
+JSON 키의 seg_{s}와 함수 이름의 scen은 저장 형식에 맞춰 남긴 옛 이름이다. s는 방향 번호다
+(0=충전, 1=방전). 게이트 그림은 5_train/plot.py가 그린다.
 """
 
 from __future__ import annotations
@@ -20,7 +17,8 @@ from models.scr_model import SCRModel
 
 
 def _ranked_indices(gate) -> tuple[list[int], list[float]]:
-    prob       = gate.gate_prob().detach().cpu()
+    """게이트의 HI 번호를 gate_prob가 큰 순으로 정렬해 (번호 목록, 확률 목록)으로 돌려준다."""
+    prob      = gate.gate_prob().detach().cpu()
     sorted_idx = prob.argsort(descending=True).tolist()
     sorted_prob = [round(float(prob[i]), 6) for i in sorted_idx]
     return sorted_idx, sorted_prob
@@ -31,7 +29,13 @@ def _save_scen_masks_to_json(
     json_path: Path,
     hi_cols_by_seg: dict[int, list[str]],
 ) -> None:
-    """Phase 1: 시나리오별 gate_prob 전체 랭킹을 저장."""
+    """방향마다 모든 HI를 gate_prob가 큰 순으로 줄 세워 저장한다.
+
+    Args:
+        model: 학습된 SCRModel.
+        json_path: 저장할 파일. 상위 폴더가 없으면 만든다.
+        hi_cols_by_seg: 방향 번호 → HI 이름 목록(게이트 자리 순서).
+    """
     gates = model.scen_gates
     out = {}
     seg_names = model.spec.scenario_names
@@ -52,8 +56,10 @@ def _save_effective_regression_his(
     json_path: Path,
     hi_cols_by_seg: dict[int, list[str]],
 ) -> None:
-    """방향(시나리오)별로 회귀 입력에 실제로 들어가는 raw HI(평가 모드 게이트 z>0)를 저장.
-    mode는 옛 파일과 같은 스키마를 유지하려고 항상 "direction"."""
+    """방향마다 회귀 헤드에 실제로 들어가는 HI(평가 모드에서 게이트가 열린 것)를 저장한다.
+
+    mode 필드는 항상 "direction"이다. 옛 파일과 같은 스키마를 유지하려고 둔다.
+    """
     eff = model.regression_effective_masks().detach().cpu()
     mode = "direction"
     out = {"mode": mode}

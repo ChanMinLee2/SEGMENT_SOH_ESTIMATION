@@ -1,73 +1,41 @@
-"""
-hi_correlation.py
+"""Step 4 진입점. 셀마다 세그먼트 HI를 추출하고 용량과의 Spearman 상관을 계산해 그린다.
 
-_4_data_hi/clean 에서 HI(Health Indicator)를 사이클별로 추출하고 방전 용량(capacity_Ah)과의
-Spearman 상관계수를 계산·시각화 — run_pipeline.py Step 4.
+이 파일에는 main()만 있다. 값은 constants.py, 추출·상관분석·저장은 logics.py, 그림은 plot.py,
+HI 계산 함수는 tools/hi_compute.py에 있다.
 
-2026-09-29: main/plot/logics/constants 4파일 분리 — 이 파일은 진입점(main())만
-갖는다. 값은 constants.py, 실행 로직(추출/상관분석/결과 저장)은 logics.py, 그림은
-plot.py 소유. HI 계산 레지스트리는 tools/hi_compute.py에 있다(2026-12-06 R9: 이 파일이
-옛 tools/ 스크립트용으로 하던 재수출은 그 스크립트들과 함께 지웠다).
+main()의 흐름. 번호는 main() 본문의 번호 주석과 같다.
+  1) build_hi_groups            세그먼트 이름으로 HI 그룹과 전체 HI 키 목록을 만든다
+  2) _print_run_config          실행 조건(축, 파라미터, 경로)을 출력한다
+  3) load_cache                 캐시 경로를 계산하고, 캐시가 있으면 읽는다
+  4) extract_all_datasets       캐시가 없을 때만. 데이터셋별로 전체 셀의 HI를 병렬 추출한다
+  5) save_extraction_results    캐시가 없을 때만. 셀별 pkl, 샘플 CSV, ScenarioSpec을 저장한다
+  6) build_flat_correlation_df  캐시가 없을 때만. 상관분석용 wide df를 만들고 캐시에 저장한다
+  7) compute_correlations       HI별 Spearman ρ(HI, capacity_Ah)를 계산한다
+  8) compute_extraction_stats   데이터셋별 셀, 사이클, 세그먼트 수 통계를 낸다
+  9) save_step4_result          correlation.csv, extraction_stats.csv, manifest.json을 저장한다
+  그 뒤 plot.py의 _plot_step4_from_result_dir가 step_4_result/ 폴더를 읽어 전체 그림을 그린다.
 
-main()이 logics.py 함수를 호출하는 순서(아래 번호는 main() 본문의 동일 번호
-주석과 대응 — 흐름만 훑고 싶으면 이 목록 + main()의 번호 주석만 보면 된다):
-  1) build_hi_groups            — 세그먼트 이름 → HI_GROUPS/ALL_HI_KEYS 빌드
-  2) _print_run_config          — 실행 조건(축·파라미터·경로) 요약 출력
-  3) load_cache                 — 캐시 경로 계산 + 캐시 hit면 즉시 로드
-  4) extract_all_datasets       — (캐시 miss일 때만) 데이터셋별 전체 셀 HI 추출(병렬)
-  5) save_extraction_results    — (〃) 셀 단위 pkl/샘플 CSV/ScenarioSpec 저장
-  6) build_flat_correlation_df  — (〃) 상관분석용 wide df로 재구성 + 캐시 저장
-  7) compute_correlations       — HI별 Spearman ρ(HI, capacity_Ah) 계산
-  8) compute_extraction_stats   — 데이터셋별 셀/사이클/세그먼트 수 기초 통계
-  9) save_step4_result          — correlation.csv/extraction_stats.csv/manifest.json 저장
-  (이후 plot.py::_plot_step4_from_result_dir가 step_4_result/ 경로만 받아 전체 플롯을 그림 —
-   logics.py가 아니라 plot.py 소유라 위 번호에는 포함하지 않음)
+입력: _4_data_hi/clean/{MIT,HUST,TJU,CALCE}/*.pkl
+출력:
+  _4_data_hi/{axis}/seg/{DS}/{cell_id}.pkl    세그먼트 1개당 1행. Step 5 이후가 읽는다.
+  _4_data_hi/{axis}/cycle/{DS}/{cell_id}.pkl  사이클 1개당 1행(dataset/cell_id/cycle/capacity_Ah).
+      model_lib/datasets/segment_dataset.py가 세그먼트의 capacity_Ah를 이 사이클 총 용량으로 바꾼다.
+  _4_data_hi/{axis}/step_4_result/            상관계수, 통계, 매니페스트, 그림.
 
-2026-10-01: 예전엔 3)~6)이 load_or_extract() 하나로 묶여있었다(캐시 로드/전체
-추출/결과 저장/wide df 재구성이 한 함수 안에서 전부 일어남) — "로드"와 "추출"과
-"저장"은 서로 다른 책임이라는 지적을 받아 load_cache/extract_all_datasets/
-save_extraction_results/build_flat_correlation_df 4개로 나눴다. axis_dir도
-load_cache()가 이미 계산해 반환하므로, 예전처럼 resolve_cache_and_axis_dir()를
-8) 직전에 한 번 더 부르지 않는다(중복 호출 제거).
-
-입력 : _4_data_hi/clean/{MIT,HUST,TJU,CALCE}/*.pkl
-출력 : _4_data_hi/{axis}/cycle/{DS}/{cell_id}.pkl 
-        (dataset/cell_id/cycle/capacity_Ah만 —
-         2026-09-28부로 완전 사이클 Global HI는 계산하지 않는다, 아래 "HI 구조" 참고.
-         capacity_Ah 컬럼만은 계속 필요 — model_lib/datasets/segment_dataset.py가 세그먼트별
-         부분 capacity_Ah를 이 사이클 총량으로 대체하는 데 씀.)
-       _4_data_hi/{axis}/seg/{DS}/{cell_id}.pkl   (세그먼트 포맷 — Step 5 이후가 실제로 읽는 것)
-       _4_data_hi/{axis}/step_4_result/  
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-실행 예시
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-2026-09-24: q_frac_ref가 유일한 세그멘테이션 축이다(과거 실험용 축 protocol/vwindow/
-rcs/cluster/q_abs/vqslope/full_cycle/test_rs는 common/scenario/에서 삭제 — git
-히스토리에 남아있으니 필요하면 그쪽에서 복원).
-
-2026-09-29: 이 스크립트는 CLI 인자를 전혀 받지 않는다 — 워커 수/캐시 강제 재추출
-여부/데이터셋 그룹/세그멘테이션 축/축 파라미터(n1/n2/ref_lag/noise_amp/...), 전부
-parameters.py(ACTIVE_WORKERS/ACTIVE_FORCE_EXTRACT/FIXED_DATASET_GROUP/
-FIXED_SEG_AXIS/ACTIVE_AXIS_CONFIG)에서만 읽는다(run_pipeline.py도 동일한 값을
-읽어 쓴다 — 단일 소스). exclude_cv(CC-only 구간 제외)와 형상 필터를 끈 전처리본을
-입력으로 쓰는 옵션은 앞으로 쓰지 않기로 해서 같은 날 제거했다(git 히스토리에서
-복원 가능). 실행은 그냥:
+실행:
     python 4_hi_analysis/hi_correlation.py
 
-실험 조건을 바꾸려면 parameters.py를 직접 고친 뒤 실행한다. 여러 조건을 순차로
-돌리려면(예: n1을 바꿔가며 5케이스), 매 케이스 전에 parameters.py를 패치하고
-실행 후 원래 값으로 복원하는 드라이버 스크립트를 쓴다.
+CLI 인자는 없다. 워커 수, 강제 재추출 여부, 데이터셋 그룹, 세그멘테이션 축, 축 파라미터는
+parameters.py(ACTIVE_WORKERS, ACTIVE_FORCE_EXTRACT, FIXED_DATASET_GROUP, FIXED_SEG_AXIS,
+ACTIVE_AXIS_CONFIG)에서만 읽는다. run_pipeline.py도 같은 값을 쓴다. 조건을 바꾸려면
+parameters.py를 고친 뒤 실행한다. 세그멘테이션 축은 q_frac_ref 하나뿐이다.
 
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-HI 구조 (docs/NEW_HIS.md 참조)
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  Segment (방향 2개 × 슬롯 K개, 세그먼트마다 66개): 통계 S01–S20 / 미분 D01–D20 / LFP L01–L20 / Morph M01–M06
-  (완전 사이클 Global HI, 옛 G01–G15는 2026-09-28부로 계산하지 않음 — 진단/시각화
-  전용이었고 모델 학습 입력도 아니었다. git 히스토리에서 복원 가능.)
-  세그먼트 이름: 방향 이름 chg/dis (슬롯 위치는 q_frac_lo/q_frac_hi 열)
-  키 명명: stat_{k}_{seg} / diff_{k}_{seg} / lfp_{k}_{seg} / morph_{k}_{seg}
+HI 구조:
+  세그먼트는 방향 2개(chg, dis) × 방향당 슬롯 K개다. 세그먼트마다 HI 66개를 계산한다.
+  통계 S01–S20, 미분 D01–D20, LFP L01–L20, 형태 거리 M01–M06.
+  세그먼트 이름은 방향 이름 chg/dis다. 슬롯 위치는 q_frac_lo/q_frac_hi 열에 있다.
+  seg pkl의 열 이름은 stat_{k}, diff_{k}, lfp_{k}, morph_{k}다. 상관분석용 wide df에서는
+  뒤에 _{seg}가 붙는다.
 """
 
 import os
@@ -84,43 +52,36 @@ from common.scenario import get_segmenter as _get_seg_hi
 
 
 def main():
-    # 2026-09-29: 이 스크립트의 실행 파라미터는 parameters.py에서만 읽는다 — 예전엔
-    # --n1/--n2/--axis-config/--dataset-group 등 CLI로 parameters.py를 우회해 값을
-    # 바꿀 수 있었지만(대부분 PowerShell JSON 인용 우회 목적), 실험 조건을 바꾸려면
-    # 이제 parameters.py 자체를 고치고 실행한다. 여러 조건을 순차 실행하려면 매
-    # 케이스 전에 parameters.py를 패치하고 실행 후 원복하는 드라이버 스크립트를
-    # 쓴다(docs/REFACTORING.md 2026-09-29 항목). 
+    # 실행 설정은 parameters.py에서만 읽는다. CLI 인자는 없다.
     workers = min(P.ACTIVE_WORKERS, os.cpu_count() or 1)
     force = P.ACTIVE_FORCE_EXTRACT
     dataset_group = P.FIXED_DATASET_GROUP
     _axis = P.FIXED_SEG_AXIS
     _axis_cfg: dict = dict(P.ACTIVE_AXIS_CONFIG)
 
-    # 1) build_hi_groups — 세그먼트 이름 집합에 따라 ALL_HI_KEYS를 매번 새로
-    # 빌드한다(q_frac_ref 세그먼트 이름 기준 — constants.py의 초기값을 그대로
-    # 신뢰하지 않음).
+    # 1) build_hi_groups: 세그멘터가 알려 주는 세그먼트 이름으로 전체 HI 키 목록을 만든다.
     _seg_names = _get_seg_hi(_axis, {_axis: _axis_cfg}).get_spec().scenario_names
     _, all_hi_keys, _ = L.build_hi_groups(_seg_names)
     print(f"[hi] 세그먼트 이름: {_seg_names}")
 
-    # 2) _print_run_config — 실행 조건 요약 출력(추출 진입 전)
+    # 2) _print_run_config: 실행 조건을 출력한다.
     L._print_run_config(_axis, _axis_cfg, workers, force)
 
     _ds_names = C.DATASET_GROUPS[dataset_group]
 
-    # 3) load_cache — 캐시 경로 계산 + 캐시 hit면 즉시 로드(df는 hit일 때만 채워짐)
+    # 3) load_cache: 캐시 경로를 계산한다. 캐시가 있으면 df를 읽고, 없으면 df는 None이다.
     cache_path, axis_dir, df = L.load_cache(_axis, _axis_cfg, dataset_group, force=force)
 
     if df is None:
-        # 4) extract_all_datasets — 데이터셋별 전체 셀 HI 추출(병렬)
+        # 4) extract_all_datasets: 데이터셋별로 전체 셀의 HI를 병렬 추출한다.
         seg_per_ds, cyc_per_ds = L.extract_all_datasets(
             dataset_group, n_workers=workers, axis=_axis, axis_cfg=_axis_cfg)
 
-        # 5) save_extraction_results — 셀 단위 pkl/샘플 CSV/ScenarioSpec 저장
+        # 5) save_extraction_results: 셀별 pkl, 샘플 CSV, ScenarioSpec을 저장한다.
         L.save_extraction_results(seg_per_ds, cyc_per_ds,
                                    _axis, _axis_cfg, axis_dir, dataset_group)
 
-        # 6) build_flat_correlation_df — 상관분석용 wide df로 재구성 + 캐시 저장
+        # 6) build_flat_correlation_df: 상관분석용 wide df를 만들고 캐시에 저장한다.
         seg_all = pd.concat([seg_per_ds[ds] for ds in _ds_names], ignore_index=True)
         cyc_all = pd.concat([cyc_per_ds[ds] for ds in _ds_names], ignore_index=True)
         print("  총 사이클: " + " / ".join(f"{ds} {len(cyc_per_ds[ds]):,}" for ds in _ds_names)
@@ -132,18 +93,16 @@ def main():
 
     print(f"\n총 사이클: {len(df):,}")
 
-    # 7) compute_correlations — HI별 Spearman ρ(HI, capacity_Ah) 계산
+    # 7) compute_correlations: HI별 Spearman ρ(HI, capacity_Ah)를 계산한다.
     print("\n=== Spearman ρ 계산 ===")
     corr = L.compute_correlations(df, all_hi_keys, datasets=_ds_names)
 
-    # ── Step4 결과 폴더(step_4_result/) — 2026-09-29 신규 ──────────────────
-    # 상관계수 CSV/추출 통계 CSV/매니페스트를 축-설정 디렉터리(cycle/seg 캐시와
-    # 같은 부모) 안에 저장한다. 큰 데이터(df, 셀별 pkl)는 이미 axis-config로
-    # 키가 매겨진 전역 캐시에 있으므로 복제하지 않는다. axis_dir은 3)에서 이미
-    # 계산해뒀으므로 resolve_cache_and_axis_dir()를 여기서 다시 부르지 않는다.
+    # ── Step4 결과 폴더(step_4_result/) ──────────────────────────────────
+    # 상관계수 CSV, 추출 통계 CSV, 매니페스트를 cycle/seg 폴더와 같은 축 설정 폴더에 저장한다.
+    # 큰 데이터(df, 셀별 pkl)는 이미 다른 곳에 있으므로 복제하지 않는다.
     step_dir = C.HI_ROOT / axis_dir / "step_4_result"
 
-    # 8) compute_extraction_stats — 데이터셋별 셀/사이클/세그먼트 수 기초 통계
+    # 8) compute_extraction_stats: 데이터셋별 셀, 사이클, 세그먼트 수 통계를 낸다.
     stats_df = L.compute_extraction_stats(axis_dir, _ds_names, cache_path, len(df))
     manifest = {
         "axis": _axis, "axis_cfg": _axis_cfg, "axis_dir": axis_dir,
@@ -152,12 +111,11 @@ def main():
         "total_rows": len(df),
     }
 
-    # 9) save_step4_result — correlation.csv/extraction_stats.csv/manifest.json 저장
+    # 9) save_step4_result: correlation.csv, extraction_stats.csv, manifest.json을 저장한다.
     L.save_step4_result(step_dir, corr, stats_df, manifest)
 
-    # (logics.py 단계 끝 — 이후는 plot.py::_plot_step4_from_result_dir가 step_4_result/
-    # 경로만 받아 전체 플롯을 그린다. 그 폴더의 manifest.json/correlation.csv를
-    # 다시 읽어서 그리고, 같은 폴더에 저장) ─────────────────────────────────
+    # 그림. plot.py가 step_4_result/의 manifest.json과 correlation.csv를 다시 읽어 그리고
+    # 같은 폴더에 저장한다. 그림이 실패해도 위에서 저장한 결과는 남는다.
     print(f"\n=== Plot 생성: {step_dir} ===")
     try:
         PLOT._plot_step4_from_result_dir(step_dir)

@@ -1,46 +1,34 @@
-"""
-66-HI schema for SCR.
+"""SCR 모델 입력 HI의 목록과 순서.
 
-STAT(20) + DIFF(20) + LFP(20) + MORPH(6) = 66 per segment.
+세그먼트 하나의 HI는 STAT(20) + DIFF(20) + LFP(20) + MORPH(6) = 66개다. 이 순서가 곧
+hi_00.. 컬럼 순서이고 게이트의 자리 순서다.
 
-2026-08-07: stat_q_abs/stat_energy_seg를 다시 모델 입력에 포함(N_HI 64→66, 기본값).
-q_frac_wide에서는 세그멘테이션 분모가 그 사이클 자신의 실제 용량이라
-stat_q_abs≈n2×현재용량으로 SOH를 거의 직접 역산할 수 있어(leakage) 제외했었다.
-q_frac_ref(§SOC.md)에서는 분모가 q_ref(과거 lag + 노이즈 반영 추정치)로 바뀌어
-"현재 진짜 용량"과의 직결이 끊긴다 — ref_lag가 커질수록 stat_q_abs는 "현재 SOH"가
-아니라 "그 시점 추정치 기준 실측값"만 반영하므로 정당한 입력 피처가 된다.
-**주의**: ref_lag=0일 때는 q_ref≈현재용량(±노이즈)이라 여전히 leakage에 가깝다 —
-lag를 올려가며 이 피처의 기여도가 어떻게 변하는지 같이 볼 것(lag 스윕 실험 참고).
-q_frac_wide/q_abs 등 "분모=현재 실제 용량"인 축으로 되돌아가면 다시 제외를
-고려해야 한다.
+용량이 새어 들어가는 HI는 환경변수로 뺀다. N_HI는 남은 개수다.
+  SOH_EXCLUDE_STAT_LEAK=1 : stat_q_abs, stat_energy_seg를 뺀다.
+  SOH_EXCLUDE_DQDV_LEAK=1 : diff_dqdv_area를 뺀다.
+  둘 다 0(기본)이면 66, STAT만 켜면 64, DQDV만 켜면 65, 둘 다 켜면 63이다.
 
-2026-08-08: 위 재포함을 실험별로 끌 수 있는 토글을 환경변수 SOH_EXCLUDE_STAT_LEAK=1로
-추가했다(docs/260808_RESULTS.md 실험4). N_HI가 cap_heads.py 등 여러 모델 모듈에서
-**모듈 임포트 시점 상수**로 nn.Linear/게이트 크기를 정하는 데 쓰이므로(N_HI=64와 66은
-서로 다른 체크포인트 구조), CLI 인자(argparse, main() 실행 시점)로는 이미 임포트된 뒤라
-너무 늦다 — 프로세스 시작 전 환경변수로 줘야 hi_schema 임포트 시점에 반영된다:
-  SOH_EXCLUDE_STAT_LEAK=1 python model_lib/legacy/train_scr.py --phase 1 ...
-학습·평가(train.py/test.py) 전부 N_HI를 모듈 상단에서
-임포트하므로, 한 run으로 만든 체크포인트를 나중에 평가할 때도 **그때 썼던 환경변수 값을
-그대로 다시 지정**해야 한다(안 그러면 N_HI 불일치로 로드가 깨지거나 조용히 다른 차원으로
-동작함). `train_scr.py`가 이 값을 저장되는 config.yaml과 run 디렉터리명(`_noleak` 접미사)에
-기록해 사후 추적 가능하게 한다.
+왜 환경변수인가. N_HI는 게이트와 헤드의 층 크기를 정하는 상수이고 여러 모듈이 임포트할 때
+읽는다. 명령행 인자를 해석하는 시점에는 이미 늦으므로 프로세스를 띄우기 전에 정해야 한다.
+N_HI가 다르면 체크포인트 구조가 다르다. 그래서 평가할 때도 학습 때와 같은 값을 줘야 한다.
+run_pipeline.py는 parameters.py의 ACTIVE_N_HI에 맞춰 두 환경변수를 Step 5~6에 넘기고,
+train.py는 두 값을 config.yaml에 적어 둔다.
+
+stat_q_abs와 stat_energy_seg에 대한 주의. 세그먼트 길이의 분모가 그 사이클의 실제 용량인
+축에서는 stat_q_abs가 현재 용량에 비례해 SOH를 거의 그대로 역산할 수 있다. q_frac_ref 축은
+분모가 q_ref(과거 사이클 기준, 노이즈 포함 추정치)라 그 연결이 약해진다. 다만 ref_lag=0이면
+q_ref가 현재 용량에 가까워 여전히 누설에 가깝다.
 """
 
 from __future__ import annotations
 
 import os
 
-# 2026-08-08: SOH_EXCLUDE_STAT_LEAK=1 이면 stat_q_abs/stat_energy_seg를 다시 제외
-# (N_HI 66→64, 2026-08-07 이전 동작으로 복귀). 프로세스 시작 시 1회만 읽는다 — 위 docstring
-# 참고, 런타임 중 변경 불가(모든 소비자가 모듈 임포트 시점 상수로 N_HI를 쓰기 때문).
+# 두 값 모두 임포트할 때 한 번만 읽는다. 실행 중에는 바꿀 수 없다.
 EXCLUDE_STAT_LEAK: bool = os.environ.get("SOH_EXCLUDE_STAT_LEAK", "0") == "1"
 
-# 2026-09-19: diff_dqdv_area도 stat_q_abs/stat_energy_seg와 같은 leakage 계열로 실측 확인
-# (noscen lag=1 샘플: q_abs 대비 r=0.87~0.92, capacity_Ah 직접 상관 r=0.73~0.74 — dV/dQ를 Q로
-# 적분하는 diff_dvdq_area는 이 계열이 아님, capacity_Ah 상관 r=-0.03~-0.06). SOH_EXCLUDE_DQDV_LEAK=1
-# 이면 diff_dqdv_area도 제외(N_HI: SOH_EXCLUDE_STAT_LEAK=1과 같이 켜면 64→63, 이것만 켜면 66→65).
-# EXCLUDE_STAT_LEAK와 마찬가지로 프로세스 시작 시 환경변수로만 지정 가능.
+# diff_dqdv_area는 stat_q_abs와 상관이 높고 capacity_Ah와도 직접 상관이 있어 같은 누설
+# 계열로 본다. diff_dvdq_area는 capacity_Ah와 상관이 거의 없어 이 계열이 아니다.
 EXCLUDE_DQDV_LEAK: bool = os.environ.get("SOH_EXCLUDE_DQDV_LEAK", "0") == "1"
 
 STAT_KEYS: list[str] = [
@@ -71,12 +59,10 @@ MORPH_KEYS: list[str] = [
 
 
 def _iter_included_hi_keys():
-    """(category, key) 튜플을 stat->diff->lfp->morph 순서로, leakage 제외 설정
-    (EXCLUDE_STAT_LEAK/EXCLUDE_DQDV_LEAK)을 반영해서 순회한다 — get_hi_cols_for_seg/
-    get_native_hi_cols 전부 이 순서 하나를 공유한다(2026-10-04
-    통합 — 전에는 model_lib/datasets/segment_dataset.py가 이 제외 로직을 별도로
-    복제해서 갖고 있었다, 그 파일 자신의 docstring이 "수동 동기화 필요"라고 인정하던
-    부분)."""
+    """(category, key)를 stat → diff → lfp → morph 순서로 내놓는다. 제외 설정을 반영한다.
+
+    HI 순서를 정하는 곳은 여기 하나다. 이 모듈의 다른 함수는 모두 이 순서를 쓴다.
+    """
     stat_exclude: set[str] = {"q_abs", "energy_seg"} if EXCLUDE_STAT_LEAK else set()
     diff_exclude: set[str] = {"dqdv_area"} if EXCLUDE_DQDV_LEAK else set()
     for key in STAT_KEYS:
@@ -92,18 +78,15 @@ def _iter_included_hi_keys():
 
 
 def get_hi_cols_for_seg(seg: str) -> list[str]:
-    """
-    Returns ordered list of 66 HI column names for the wide pkl format
-    for a given segment (e.g. 'dis_hi').
-    stat_q_abs/stat_energy_seg 포함(2026-08-07, 모듈 docstring 참고) — 단
-    SOH_EXCLUDE_STAT_LEAK=1이면 제외(2026-08-08).
-    """
+    """seg를 접미사로 붙인 HI 컬럼명 N_HI개를 순서대로 돌려준다. 예: "stat_v_std_chg"."""
     return [f"{cat}_{key}_{seg}" for cat, key in _iter_included_hi_keys()]
 
 
 def get_hi_category_counts() -> list[tuple[str, int]]:
-    """(category, HI 개수)를 _iter_included_hi_keys 순서(stat->diff->lfp->morph)로 반환한다 —
-    HI 블록이 카테고리별로 연속 구간이라 cap_heads.py의 카테고리 토큰 분할에 쓴다(2026-11-07)."""
+    """(category, HI 개수)를 stat → diff → lfp → morph 순서로 돌려준다.
+
+    HI 블록에서 같은 카테고리는 연속 구간이다. cap_heads.py가 카테고리 토큰을 나눌 때 쓴다.
+    """
     counts: list[tuple[str, int]] = []
     for cat, _ in _iter_included_hi_keys():
         if counts and counts[-1][0] == cat:
@@ -114,11 +97,9 @@ def get_hi_category_counts() -> list[tuple[str, int]]:
 
 
 def get_native_hi_cols() -> list[str]:
-    """native seg pkl 포맷의 HI 컬럼명(세그 접미사 없음, 예: "stat_v_mean_cw") —
-    model_lib/datasets/segment_dataset.py의 _get_native_hi_cols()를 여기로 통합
-    (2026-10-04, 로직 중복 제거 — 위 _iter_included_hi_keys 참고)."""
+    """native seg pkl의 HI 컬럼명 N_HI개를 순서대로 돌려준다. 접미사가 없다. 예: "stat_v_mean_cw"."""
     return [f"{cat}_{key}" for cat, key in _iter_included_hi_keys()]
 
 
-N_HI: int = len(get_hi_cols_for_seg("dis_hi"))  # == 66 기본, EXCLUDE_STAT_LEAK=1->64, +EXCLUDE_DQDV_LEAK=1->63
+N_HI: int = len(get_hi_cols_for_seg("dis_hi"))  # 기본 66. 제외 설정에 따라 65, 64, 63
 

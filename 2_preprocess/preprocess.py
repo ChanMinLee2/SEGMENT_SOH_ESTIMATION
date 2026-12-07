@@ -1,39 +1,36 @@
-﻿"""
-preprocess.py
+﻿"""Step 2: _1_data_unified의 셀 pkl에서 이상 사이클과 이상 행을 걸러 낸다.
 
-MIT / HUST _1_data_unified PKL 에 이상 사이클·행 제거를 적용.
-1_convert/convert_unified.py 변환 이후, 4_hi_analysis/ HI 추출 전에 실행.
+Step 1(1_convert) 다음, Step 4(4_hi_analysis) 추출 전에 돌린다. 필터는 컬럼 형식만 보므로
+MIT, HUST, TJU, CALCE에 똑같이 적용한다.
 
-필터 적용 순서:
-  [필터1] _remove_empty_cycles       — charge/discharge 5행 미만 사이클 제거
-  [필터2] _fix_time_monotonicity      — 사이클 내 time_s 역방향 점프 단조 보정
-  [필터3] _remove_zero_current_rest   — rest 행 중 current_A == 0.0 제거
-  [필터4] _remove_dt_gap_cycles       — 방전/충전 구간 내 시간 단절 사이클 처리
-              방전 단절 → 해당 사이클 전체 제거
-              충전 단절 → 해당 사이클 충전 phase 행만 제거 (방전 HI 보존)
-  [필터5] _remove_outlier_cycles      — Rolling Median 이상 사이클 제거 (window=11, sigma=2.0)
-  [필터6] _remove_bad_vend_cycles     — 방전 종지전압 하한 필터 (vend_min=1.8V)
-              HUST 비정상 종료 ~4,214건(2.88%) 제거
-  [필터7] _remove_shape_outlier_cycles — V-q_frac 형상 편차 기반 이상 사이클 제거
-              방전·충전 각각 rolling median 기준 곡선과의 RMSE/max|ΔV| 편차를
-              MAD robust z-score로 평가 → z 또는 z_max > sigma(기본 30.0) 시 제거
+필터 순서(고정):
+  [필터1] _remove_empty_cycles         charge/discharge가 5행 미만이거나 discharge가 없는 사이클 제거
+  [필터2] _fix_time_monotonicity       사이클 안에서 time_s가 뒤로 가는 구간을 단조 증가로 보정
+  [필터3] _remove_zero_current_rest    rest 행 가운데 current_A == 0.0인 행 제거
+  [필터4] _remove_dt_gap_cycles        방전·충전 구간의 시간 단절 처리
+              방전 단절        → 사이클 전체 제거
+              충전 완전 중단   → 그 사이클의 충전 행만 제거(방전은 남긴다)
+              충전 CC 전환 갭  → 그 행에 chg_gap_seg 플래그만 기록
+  [필터5] _remove_outlier_cycles       용량이 이동 중앙값에서 벗어난 사이클 제거 (window=11, sigma=2.0)
+  [필터6] _remove_bad_vend_cycles      방전 종지전압이 1.8V 미만인 사이클 제거
+              HUST의 비정상 종료 약 4,214건(2.88%)이 여기서 걸린다.
+  [필터7] _remove_shape_outlier_cycles V-q_frac 곡선 모양이 튀는 사이클 제거
+              방전·충전 각각 이동 중앙값 기준 곡선과의 RMSE, max|ΔV|를 MAD 기반
+              robust z로 바꿔 둘 중 하나라도 30.0을 넘으면 제거
 
-  ※ DELETE_CELLS (완전 불량 셀 제외) 는 1_convert/convert_unified.py 에서 유지.
-     셀 단위 제외이므로 이 스크립트에서는 다루지 않음.
+임계값은 main()에 상수로 고정돼 있고 명령줄로 바꿀 수 없다. 셀 단위 제외(DELETE_CELLS)는
+1_convert/convert_unified.py가 맡는다.
 
-입력:  _1_data_unified/MIT/*.pkl, _1_data_unified/HUST/*.pkl
-출력:  _4_data_hi/clean/MIT/*.pkl, _4_data_hi/clean/HUST/*.pkl
-       2_preprocess/outputs/cleaning_report.csv
+입력:  _1_data_unified/{MIT,HUST,TJU,CALCE}/*.pkl (로컬에 없으면 외부 드라이브에서 찾는다)
+출력:  _4_data_hi/clean/{데이터셋}/*.pkl (바뀐 셀은 .csv도)
+       2_preprocess/outputs/cleaning_report.csv, cleaning_summary.txt
+       2_preprocess/outputs/{MMDD}/sample_{데이터셋}.png
 
 사용:
-  python preprocess.py                            # MIT + HUST 전체 (기본값)
+  python preprocess.py                            # parameters.py의 ACTIVE_DATASET
   python preprocess.py --dataset mit
-  python preprocess.py --dataset hust
-  python preprocess.py --window 15 --sigma 3.0   # Rolling Median 파라미터 조정
-  python preprocess.py --vend-min 1.85            # 종지전압 임계값 조정
-  python preprocess.py --dis-gap-s 300            # 방전 단절 기준 (초)
-  python preprocess.py --shape-sigma 6.0          # 형상 필터 엄격도 완화
-  python preprocess.py --workers 4                # 병렬 처리 (기본: 4)
+  python preprocess.py --dataset all
+  python preprocess.py --workers 4                # 기본값은 parameters.py의 ACTIVE_WORKERS
 """
 
 import argparse
@@ -52,14 +49,12 @@ PROJECT_ROOT     = Path(__file__).resolve().parent.parent
 _OUTPUTS_ROOT    = Path(__file__).resolve().parent / "outputs"
 OUTPUT_DIR       = _OUTPUTS_ROOT / date.today().strftime("%m%d")
 from data_directories import DATA_4_HI_ROOT, EXTERNAL_DATA_ROOT  # pip install -e . 로 import 가능
-import parameters as P  # 실행 환경/데이터셋 선택 단일 소스
+import parameters as P  # 데이터셋 선택과 워커 수의 기본값
 POSTPROCESS_ROOT = DATA_4_HI_ROOT / "clean"
-
-# _1_data_unified 원본(대용량)이 로컬에 없을 수 있음 — 이 경우 외부 드라이브로 폴백
-# (2_preprocess/diagnose_chg_gap_dt.py와 동일한 관례).
 
 
 def _resolve_unified_src(dataset: str) -> Path:
+    """_1_data_unified/{dataset} 경로를 정한다. 로컬에 없으면 외부 드라이브 쪽을 쓴다."""
     local = PROJECT_ROOT / "_1_data_unified" / dataset
     return local if local.exists() else EXTERNAL_DATA_ROOT / "_1_data_unified" / dataset
 
@@ -69,28 +64,24 @@ def _resolve_unified_src(dataset: str) -> Path:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _remove_empty_cycles(df: pd.DataFrame, min_active_rows: int = 5) -> tuple:
-    """charge/discharge 행이 min_active_rows 미만인 사이클, 또는 discharge phase가
-    전혀 없는 사이클(capacity_Ah 정의 불가) 제거.
+    """charge/discharge 행이 min_active_rows 미만이거나 discharge 행이 없는 사이클을 제거한다.
 
-    MIT cycle 1처럼 rest 2행만 존재하는 초기화 아티팩트를 제거.
-    CALCE는 원본 파일이 세션 경계에서 끊기면서 charge만 있고 discharge가 없는
-    조각 사이클이 파일 경계마다 산발적으로 생긴다(2026-09-05 실측: 16개 CALCE
-    셀 전체에서 49건 확인, capacity_Ah가 항상 0.0으로 계산되어 SOH 라벨링 불가).
-    이런 조각은 active row 수만으로는 못 걸러지므로(수백 행짜리 charge-only
-    조각도 있음) discharge phase 존재 여부로 별도 검사. MIT/HUST/TJU는 이 조건으로
-    추가 제거되는 사이클 0건(실측 확인) — 기존 데이터셋에 영향 없음.
+    첫 조건은 MIT cycle 1처럼 rest 2행만 있는 초기화 흔적을 없앤다. 둘째 조건은 CALCE용이다.
+    CALCE는 원본 파일이 시험 세션 경계에서 끊겨 충전만 있는 조각 사이클이 생긴다(16셀에서
+    49건). 이런 조각은 capacity_Ah가 0.0이라 SOH를 매길 수 없고, 수백 행짜리도 있어 행 수로는
+    걸리지 않는다. MIT/HUST/TJU에서는 둘째 조건에 걸리는 사이클이 없다.
 
     Returns:
-        (cleaned_df, n_removed, removed_cycles_set)
+        (정리된 DataFrame, 제거한 사이클 수, 제거한 사이클 번호 집합).
     """
     active        = df[df["phase"].isin(["charge", "discharge"])]
     active_counts = active.groupby("cycle").size()
     bad_cycles    = set(active_counts[active_counts < min_active_rows].index)
     all_cycles    = set(df["cycle"].unique())
-    bad_cycles   |= all_cycles - set(active_counts.index)   # active 행 전혀 없는 사이클
+    bad_cycles   |= all_cycles - set(active_counts.index)   # charge/discharge 행이 없는 사이클
 
     dis_cycles    = set(df.loc[df["phase"] == "discharge", "cycle"].unique())
-    bad_cycles   |= all_cycles - dis_cycles                 # discharge 행이 전혀 없는 사이클
+    bad_cycles   |= all_cycles - dis_cycles                 # discharge 행이 없는 사이클
 
     if not bad_cycles:
         return df, 0, set()
@@ -103,10 +94,10 @@ def _remove_empty_cycles(df: pd.DataFrame, min_active_rows: int = 5) -> tuple:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _fix_time_monotonicity(df: pd.DataFrame) -> pd.DataFrame:
-    """사이클 내 time_s 역방향 점프를 단조 증가로 보정.
+    """사이클 안에서 time_s가 뒤로 가는 구간을 눌러 단조 증가로 만든다.
 
-    MIT 원본 타임스탬프의 분 단위 정밀도 문제로 발생하는 역방향 점프를
-    np.maximum.accumulate 로 제거. 사이클 간 누적 오프셋은 적용하지 않음.
+    MIT 원본 타임스탬프는 분 단위 정밀도 때문에 시간이 뒤로 갈 때가 있다. 누적 최댓값으로
+    바꿔 없앤다. 사이클 사이는 잇지 않는다.
     """
     df = df.copy()
     for cyc in sorted(df["cycle"].unique()):
@@ -122,12 +113,12 @@ def _fix_time_monotonicity(df: pd.DataFrame) -> pd.DataFrame:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _remove_zero_current_rest(df: pd.DataFrame) -> tuple:
-    """rest 행 중 current_A == 0.0 인 행 제거.
+    """rest 행 가운데 current_A가 정확히 0.0인 행을 제거한다.
 
-    필터2(_fix_time_monotonicity) 이후에 호출해야 time_s 불연속이 생기지 않음.
+    필터2 다음에 불러야 time_s에 불연속이 생기지 않는다.
 
     Returns:
-        (cleaned_df, n_rows_removed)
+        (정리된 DataFrame, 제거한 행 수).
     """
     mask = (df["phase"] == "rest") & (df["current_A"] == 0.0)
     n    = int(mask.sum())
@@ -137,7 +128,7 @@ def _remove_zero_current_rest(df: pd.DataFrame) -> tuple:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 필터4: 시간 단절 사이클 처리  (from 4_hi_analysis/hi_correlation.py 인라인)
+# 필터4: 시간 단절 사이클 처리
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _remove_dt_gap_cycles(df: pd.DataFrame,
@@ -147,46 +138,34 @@ def _remove_dt_gap_cycles(df: pd.DataFrame,
                            chg_gap_factor:     float = 50.0,
                            chg_seg_gap_s:      float = 120.0,
                            chg_seg_gap_factor: float = 30.0) -> tuple:
-    """방전/충전 구간 내 시간 단절이 있는 사이클·행을 처리.
+    """방전·충전 구간에서 시간이 크게 끊긴 사이클과 행을 처리한다.
 
-    판정:
-      dt     = clip(diff(t, prepend=t[0]), 0, None)
-      dt_med = median(dt[dt > 0])
-      단절   = dt > max(gap_s, dt_med × gap_factor)
+    phase별로 dt = diff(time_s)를 구하고, 양수 dt의 중앙값을 dt_med라 할 때
+    dt > max(gap_s, dt_med × gap_factor)이면 단절로 본다. 세 경우로 나눈다.
 
-    방전 단절 (사이클 내 dt.max() > dis_gap_s/dis_gap_factor)
-      → 해당 사이클 전체 제거. (드묾 — 사이클 단위 그대로 유지)
-
-    충전 완전 중단 (사이클 내 dt.max() > chg_gap_s/chg_gap_factor, 기본 600s/50×)
-      → 해당 사이클 충전 phase 행 전체 제거, 방전 HI 보존. (드묾 — 사이클 단위 유지)
-
-    충전 CC 프로토콜 전환 갭 (개별 dt > chg_seg_gap_s/chg_seg_gap_factor, 기본 120s/30×)
-      → **행 단위 판정(2026-08-05 재설계)**: 사이클 전체가 아니라 그 dt가 걸리는
-      바로 그 행에만 `chg_gap_seg = True` 플래그를 기록한다.
-      과거엔 사이클 내 dt 최댓값 단 하나만으로 사이클 전체에 플래그가 퍼졌었다 —
-      MIT batch2는 사이클당 수백 개 행 중 단 1곳(~306초 구조적 공백)만 커도
-      그 사이클 전체가 걸려, 사이클의 99.94%가 이 플래그로 걸리고
-      hi_correlation.py가 그 사이클들의 충전 세그먼트 HI 전체를 스킵하는 문제가
-      있었다(docs/DATASET_ANOMALIES.md "충전 단절의 배치별 편중" 참고).
-      hi_correlation.py는 이제 플래그 찍힌 행의 dt만 국소적으로 정상값(중앙값)으로
-      대체해 누적적분 오염을 막고, 나머지 행은 그대로 세그먼트 HI 계산에 쓴다 —
-      행 자체의 V/I 값은 유지되므로 정보 손실이 그 한 행의 시간정보로 국한된다.
+    - 방전 단절(dis_gap_s, dis_gap_factor): 사이클 전체를 제거한다.
+    - 충전 완전 중단(chg_gap_s, chg_gap_factor): 그 사이클의 충전 행만 제거하고 방전은 남긴다.
+    - 충전 CC 전환 갭(chg_seg_gap_s, chg_seg_gap_factor): 완전 중단보다 작은 갭이다. 행을
+      지우지 않고 그 dt가 걸린 행에만 chg_gap_seg = True를 기록한다. 사이클 단위로 표시하면
+      MIT batch2는 사이클마다 약 306초짜리 구조적 공백이 한 곳 있어 거의 모든 사이클이
+      걸린다(docs/DATASET_ANOMALIES.md "충전 단절의 배치별 편중"). Step 4(4_hi_analysis/
+      logics.py)는 표시된 행의 dt만 중앙값으로 바꿔 누적 적분이 틀어지지 않게 한다.
 
     Returns:
         (df_clean,
          n_dis_removed,      dis_removed_cycles,
          n_chg_rows_removed, chg_all_cycles,
          n_chg_seg_rows,     chg_seg_cycles)
-         # n_chg_seg_rows: 플래그 찍힌 "행" 개수(사이클 수 아님 — 명칭 하위호환용 유지)
-         # chg_seg_cycles: 그 행들이 속한 사이클 번호 집합(리포팅용)
+        n_chg_seg_rows는 플래그를 찍은 행 수이고, chg_seg_cycles는 그 행들이 속한 사이클
+        번호 집합이다.
     """
     dis_bad:            set = set()
-    chg_bad_all:        set = set()   # 완전 중단 → 사이클 단위 행 삭제 (그대로)
-    chg_seg_row_index:  set = set()   # CC 전환 갭 → 행 단위 인덱스(원본 df 인덱스)
-    chg_seg_cycles:     set = set()   # 리포팅용: 위 행들이 속한 사이클 번호
+    chg_bad_all:        set = set()   # 충전 완전 중단 사이클
+    chg_seg_row_index:  set = set()   # CC 전환 갭이 걸린 행의 df 인덱스
+    chg_seg_cycles:     set = set()   # 위 행들이 속한 사이클 번호(리포트용)
 
     for cyc, grp in df.groupby("cycle"):
-        # ── 방전 단절 검사 (사이클 단위, 기존과 동일) ────────────────────
+        # ── 방전 단절 검사 (사이클 단위) ─────────────────────────────────
         dis = grp[grp["phase"] == "discharge"].sort_values("time_s")
         if len(dis) > 5:
             t      = dis["time_s"].values.astype(float)
@@ -196,7 +175,7 @@ def _remove_dt_gap_cycles(df: pd.DataFrame,
                 dt_med = float(np.median(dt_pos))
                 if float(dt.max()) > max(dis_gap_s, dt_med * dis_gap_factor):
                     dis_bad.add(cyc)
-                    continue          # 방전 불량 → 충전 검사 불필요
+                    continue          # 사이클 전체를 지우므로 충전은 볼 필요가 없다
 
         # ── 충전 단절 검사 (①완전중단=사이클 단위 / ②CC전환갭=행 단위) ────
         chg = grp[grp["phase"] == "charge"].sort_values("time_s")
@@ -216,16 +195,16 @@ def _remove_dt_gap_cycles(df: pd.DataFrame,
                         chg_seg_row_index.update(chg.index[bad_pos].tolist())
                         chg_seg_cycles.add(cyc)   # ② CC 전환 갭(행 단위)
 
-    # 방전 단절: 전체 사이클 제거
+    # 방전 단절: 사이클 전체 제거
     df_clean = df[~df["cycle"].isin(dis_bad)].copy()
 
-    # 충전 완전 중단: 충전 phase 행 제거
+    # 충전 완전 중단: 충전 행만 제거
     chg_mask   = df_clean["cycle"].isin(chg_bad_all) & (df_clean["phase"] == "charge")
     n_chg_rows = int(chg_mask.sum())
     if n_chg_rows > 0:
         df_clean = df_clean[~chg_mask].copy()
 
-    # CC 전환 갭: chg_gap_seg 플래그를 그 "행"에만 기록 (사이클 전체 아님)
+    # CC 전환 갭: 그 행에만 chg_gap_seg 플래그를 기록
     df_clean["chg_gap_seg"] = False
     if chg_seg_row_index:
         row_mask = df_clean.index.isin(chg_seg_row_index)
@@ -248,16 +227,17 @@ def _remove_outlier_cycles(df: pd.DataFrame,
                             min_std: float = 0.01,
                             window2: int  = 31,
                             sigma2: float = 2.0) -> tuple:
-    """방전 용량 시계열에서 Rolling Median 기반 이상 사이클 제거 (2-pass).
+    """방전 용량이 이동 중앙값에서 크게 벗어난 사이클을 두 번에 걸쳐 제거한다.
 
-    Pass 1 (window=11, sigma=2.5): 고립 이상치 제거.
-    Pass 2 (window=31, sigma=2.0): Pass 1 이후 클러스터 이상치 제거.
-      - MIT b1c0처럼 불완전 충전 이벤트가 연속 3-5사이클 묶여 나타나는 경우,
-        window=11 rolling median이 이상치 쪽으로 당겨져 개별 이상치가 통과됨.
-        더 넓은 window로 재검사해 잔여 이상치를 제거.
+    Pass 1(window, sigma)은 홀로 튀는 사이클을 잡는다. main()은 window=11, sigma=2.0을
+    넘긴다(함수 기본값 2.5는 쓰이지 않는다).
+    Pass 2(window2=31, sigma2=2.0)는 Pass 1에서 걸린 것을 빼고 더 넓은 창으로 다시 본다.
+    MIT b1c0처럼 불완전 충전이 3~5사이클 연달아 나오면 좁은 창의 중앙값이 이상치 쪽으로
+    끌려가 Pass 1을 통과하기 때문이다.
+    사이클 수가 window보다 적으면 아무것도 빼지 않는다.
 
     Returns:
-        (cleaned_df, n_removed, removed_cycles_set)
+        (정리된 DataFrame, 제거한 사이클 수, 제거한 사이클 번호 집합).
     """
     dis   = df[df["phase"] == "discharge"]
     cap_s = dis.groupby("cycle")["capacity_Ah"].first().dropna().sort_index()
@@ -271,7 +251,7 @@ def _remove_outlier_cycles(df: pd.DataFrame,
     r_std = roll.std().fillna(cap_s.std()).clip(lower=min_std)
     outlier_cycles = set(cap_s[(cap_s - r_med).abs() > sigma * r_std].index)
 
-    # Pass 2: Pass 1 제거 후 남은 데이터에서 넓은 윈도우로 재검사
+    # Pass 2: Pass 1에서 걸린 사이클을 빼고 넓은 창으로 기준을 다시 잡는다.
     if len(cap_s) - len(outlier_cycles) >= window2:
         cap2   = cap_s.drop(index=outlier_cycles)
         roll2  = cap2.rolling(window=window2, center=True, min_periods=5)
@@ -293,13 +273,13 @@ def _remove_outlier_cycles(df: pd.DataFrame,
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _remove_bad_vend_cycles(df: pd.DataFrame, vend_min: float) -> tuple:
-    """방전 종지전압이 vend_min 미만인 비정상 종료 사이클 제거.
+    """방전의 마지막 전압이 vend_min 미만인 비정상 종료 사이클을 제거한다.
 
-    HUST 진단 결과 v_end < 1.9V 사이클이 2.88% 존재함.
-    MIT 방전 컷오프는 2.0V이므로 기본값(1.8V)에서 MIT에는 영향 없음.
+    HUST에는 종지전압이 1.9V 미만인 사이클이 2.88% 있다. MIT의 방전 컷오프는 2.0V라
+    main()이 쓰는 1.8V에서는 MIT 사이클이 걸리지 않는다.
 
     Returns:
-        (cleaned_df, n_removed, removed_cycles_set)
+        (정리된 DataFrame, 제거한 사이클 수, 제거한 사이클 번호 집합).
     """
     dis        = df[df["phase"] == "discharge"]
     last_v     = dis.groupby("cycle")["voltage_V"].last()
@@ -311,19 +291,22 @@ def _remove_bad_vend_cycles(df: pd.DataFrame, vend_min: float) -> tuple:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 필터7: V-q_frac 형상 이상 사이클 제거  (diagnose_shape_outliers.py 로직 통합)
+# 필터7: V-q_frac 형상 이상 사이클 제거
 # ─────────────────────────────────────────────────────────────────────────────
 
-# 자동 필터(robust z 임계값)를 미달하지만 진단으로 확인된 known 이상치.
-# 키: (dataset_upper, cell_id) / 값: 제거할 사이클 번호 집합
-# dataset은 "MIT_MAT" 등 원본 값에서 "_MAT" 제거 후 대문자로 정규화해 비교.
+# robust z 임계값에는 못 미치지만 그림으로 확인한 이상 사이클. 직접 지정해서 뺀다.
+# 키: (대문자 데이터셋 이름, cell_id), 값: 제거할 사이클 번호 집합.
+# meta의 dataset 값에서 "_MAT"를 떼고 대문자로 바꿔 키와 비교한다.
 KNOWN_SHAPE_ANOMALIES: dict = {
-    ("MIT", "b1c23"): {1003},   # charge: 3.6V 장구간 유지 — 말기 밴드 중 이 사이클만 제거
-    ("MIT", "b1c36"): {73},     # discharge: 초기 사이클 위 국소 돌출 (max_dev 0.23, 임계 미달)
+    ("MIT", "b1c23"): {1003},   # 충전: 3.6V에 오래 머문다. 수명 말기 사이클 중 이것만 뺀다
+    ("MIT", "b1c36"): {73},     # 방전: 초기 사이클의 국소 돌출 (max_dev 0.23, 임계 미달)
 }
 
 def _qfrac_interp(phase_df: pd.DataFrame, grid: np.ndarray):
-    """phase_df → 공통 q_frac 격자에 보간된 V 배열. 데이터 부족 시 None."""
+    """한 phase의 전압을 q_frac(누적 전하량 / 총 전하량) 격자 위로 보간한다.
+
+    10행 미만이거나 총 전하량이 0.05Ah 미만이면 None을 돌려준다.
+    """
     if len(phase_df) < 10:
         return None
     t  = phase_df["time_s"].values.astype(float)
@@ -339,7 +322,7 @@ def _qfrac_interp(phase_df: pd.DataFrame, grid: np.ndarray):
 
 
 def _robust_z(x: np.ndarray) -> np.ndarray:
-    """MAD 기반 robust z-score. MAD≈0 시 std 대체."""
+    """중앙값과 MAD로 robust z-score를 구한다. MAD가 0에 가까우면 std를 대신 쓴다."""
     med   = np.median(x)
     mad   = np.median(np.abs(x - med))
     scale = 1.4826 * mad if mad > 1e-9 else (float(np.std(x)) or 1.0)
@@ -352,21 +335,20 @@ def _remove_shape_outlier_cycles(df: pd.DataFrame,
                                   grid_n:  int   = 100,
                                   cell_id: str   = "",
                                   dataset: str   = "") -> tuple:
-    """V-q_frac 형상 편차 기반 이상 사이클 제거.
+    """V-q_frac 곡선 모양이 이웃 사이클과 크게 다른 사이클을 제거한다.
 
-    방전·충전 각각 다음 두 지표로 이상 판정 (둘 중 하나라도 초과하면 제거):
-      z     : 사이클별 RMSE(V, V_ref)의 셀 내부 MAD robust z → 전체 형상 붕괴 감지
-      z_max : 사이클별 max|V - V_ref|의 셀 내부 MAD robust z → 국소 돌출/글리치 감지
+    방전과 충전을 따로 본다. 각 사이클의 전압을 q_frac 격자에 보간하고, 사이클 방향으로
+    이동 중앙값(window, 가운데 정렬)을 구해 기준 곡선 V_ref로 삼는다. 두 지표 가운데
+    하나라도 sigma를 넘으면 이상으로 본다.
+      z     : RMSE(V, V_ref)의 셀 안 robust z. 곡선 전체가 무너진 경우를 잡는다.
+      z_max : max|V - V_ref|의 셀 안 robust z. 국소 돌출이나 측정 글리치를 잡는다.
 
-    V_ref = q_frac 격자에 보간 후 rolling(window, center=True) median 곡선.
-    열화에 따른 정상적 개형 변화는 기준이 따라가므로 통과,
-    갑자기 튀는 사이클(충전 인터럽트, 측정 글리치 등)만 이상 판정.
-
-    어느 phase(방전 또는 충전)에서 이상 판정되더라도 해당 사이클 전체 제거.
-    자동 임계값을 미달하지만 진단으로 확인된 사이클은 KNOWN_SHAPE_ANOMALIES에 등록.
+    열화로 곡선이 천천히 변하는 것은 기준이 따라가므로 걸리지 않는다. 충전 중단이나
+    글리치처럼 갑자기 튀는 사이클만 걸린다. 어느 phase에서 걸리든 사이클 전체를 제거한다.
+    KNOWN_SHAPE_ANOMALIES에 적힌 사이클도 함께 제거한다.
 
     Returns:
-        (cleaned_df, n_removed, removed_cycles_set)
+        (정리된 DataFrame, 제거한 사이클 수, 제거한 사이클 번호 집합).
     """
     grid           = np.linspace(0.0, 1.0, grid_n)
     outlier_cycles: set = set()
@@ -396,7 +378,7 @@ def _remove_shape_outlier_cycles(df: pd.DataFrame,
         bad = set(np.array(rows)[(z > sigma) | (z_max > sigma)])
         outlier_cycles |= bad
 
-    # KNOWN_SHAPE_ANOMALIES: 자동 임계값 미달 known 이상치 추가 제거
+    # 직접 지정한 이상 사이클을 더한다.
     ds_key = dataset.upper().replace("_MAT", "")
     known  = KNOWN_SHAPE_ANOMALIES.get((ds_key, cell_id), set())
     existing_cycles = set(df["cycle"].unique())
@@ -414,23 +396,22 @@ def _remove_shape_outlier_cycles(df: pd.DataFrame,
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _to_clean_schema(df: pd.DataFrame, cell_id: str) -> pd.DataFrame:
-    """7단계 필터 완료 후 _4_data_hi/clean 출력 스키마로 변환.
+    """필터를 다 거친 DataFrame을 _4_data_hi/clean 저장 형식으로 바꾼다.
 
-    - phase 제거, chg_gap_seg 보존
-    - cell_id, segment_id 추가
-    - segment_id: 사이클 내 phase 연속 블록 번호(0-indexed), 사이클마다 초기화
-    - 출력 컬럼: [cell_id, cycle, segment_id, time_s, voltage_V, current_A, capacity_Ah, chg_gap_seg]
+    phase 컬럼을 빼고 cell_id와 segment_id를 더한다. chg_gap_seg는 남긴다.
+    segment_id는 사이클 안에서 같은 phase가 이어지는 블록의 번호다. 사이클마다 0부터 센다.
+    출력 컬럼: cell_id, cycle, segment_id, time_s, voltage_V, current_A, capacity_Ah, chg_gap_seg.
     """
     df = df.sort_values(["cycle", "time_s"]).reset_index(drop=True)
 
-    # phase 또는 cycle 경계에서 segment 전환
+    # phase나 cycle이 바뀌는 행에서 새 블록이 시작한다.
     change = (
         df["phase"].ne(df["phase"].shift()) | df["cycle"].ne(df["cycle"].shift())
     )
     change.iloc[0] = True
     global_seg = change.cumsum()
 
-    # 사이클마다 0 기준으로 리베이스
+    # 사이클마다 0부터 시작하도록 그 사이클의 첫 블록 번호를 뺀다.
     df["segment_id"] = (
         global_seg - global_seg.groupby(df["cycle"]).transform("first")
     ).astype(int)
@@ -450,7 +431,14 @@ def _to_clean_schema(df: pd.DataFrame, cell_id: str) -> pd.DataFrame:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _preprocess_worker(args) -> tuple:
-    """top-level 함수 — Windows ProcessPoolExecutor 필수."""
+    """셀 pkl 하나에 필터 7개를 순서대로 적용하고 clean 형식으로 저장한다.
+
+    Windows의 ProcessPoolExecutor가 pickle할 수 있도록 모듈 최상위에 둔다. pkl은 항상 쓰고,
+    csv는 바뀐 것이 있을 때만 쓴다.
+
+    Returns:
+        ("ok", 필터별 제거 수와 사이클 번호를 담은 dict) 또는 ("err", 메시지).
+    """
     (src_path_str, dst_path_str,
      window, sigma, min_std, vend_min,
      dis_gap_s, dis_gap_factor,
@@ -495,7 +483,7 @@ def _preprocess_worker(args) -> tuple:
             meta["n_cycles"]          = n_after
             meta["n_outliers_removed"] = meta.get("n_outliers_removed", 0) + n_cycles_removed
 
-        # 출력 스키마 변환: phase/chg_gap_seg 제거, cell_id/segment_id 추가
+        # 저장 형식으로 변환: phase를 빼고 cell_id, segment_id를 더한다(chg_gap_seg는 유지).
         df = _to_clean_schema(df, _cell_id)
 
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -541,7 +529,10 @@ def process_dir(src_dir: Path, dst_dir: Path,
                 chg_seg_gap_s: float, chg_seg_gap_factor: float,
                 shape_sigma: float, shape_window: int, shape_grid: int,
                 n_workers: int = 1) -> list:
-    """src_dir PKL → 이상 사이클 제거 → dst_dir 저장 → records 반환."""
+    """src_dir의 모든 셀 pkl을 걸러 dst_dir에 저장하고 셀별 결과 dict 목록을 돌려준다.
+
+    n_workers가 1 이하면 순차로, 아니면 프로세스 풀로 돌린다. 실패한 셀은 오류만 찍고 넘어간다.
+    """
     pkls = sorted(p for p in src_dir.glob("*.pkl")
                   if p.stem not in ("README",))
     if not pkls:
@@ -587,6 +578,7 @@ def process_dir(src_dir: Path, dst_dir: Path,
 # ─────────────────────────────────────────────────────────────────────────────
 
 def main():
+    """데이터셋별로 필터를 돌리고 리포트 CSV, 요약 TXT, 대표 셀 그림을 쓴다."""
     import os
     parser = argparse.ArgumentParser(
         description="unified PKL → 7단계 이상 사이클·행 제거 → postprocess 저장"
@@ -596,18 +588,17 @@ def main():
                         help="처리할 데이터셋 (parameters.py 기본 "
                              f"{P.ACTIVE_DATASET!r}). TJU/CALCE는 2026-09-05 추가 — "
                              "필터 로직 자체는 스키마 기반이라 데이터셋 무관하게 그대로 재사용된다.")
-    # 공통
     parser.add_argument("--workers",  type=int,
                         default=min(P.ACTIVE_WORKERS, os.cpu_count() or 1),
                         help=f"병렬 프로세스 수 (parameters.py 기본 "
                              f"{min(P.ACTIVE_WORKERS, os.cpu_count() or 1)})")
     args = parser.parse_args()
 
-    # 튜닝 완료 후 고정된 필터 임계값 (CLI 오버라이드 이력 없어 상수로 승격, docs/params.md 참고).
+    # 필터 임계값. 모든 데이터셋에 같은 값을 쓰며 명령줄로 바꿀 수 없다.
     w, s, m, vm      = 11, 2.0, 0.01, 1.8            # 필터5(window,sigma,min_std) / 필터6(vend_min)
-    dgs, dgf         = 600.0, 50.0                    # 필터4: 방전 단절 절대·배율 기준
-    cgs, cgf         = 600.0, 50.0                    # 필터4: 충전 완전중단 절대·배율 기준
-    csgs, csgf       = 120.0, 30.0                    # 필터4: 충전 CC전환갭 절대·배율 기준
+    dgs, dgf         = 600.0, 50.0                    # 필터4: 방전 단절 (초, dt 중앙값의 배수)
+    cgs, cgf         = 600.0, 50.0                    # 필터4: 충전 완전 중단 (초, 배수)
+    csgs, csgf       = 120.0, 30.0                    # 필터4: 충전 CC 전환 갭 (초, 배수)
     ss, sw, sg       = 30.0, 11, 100                  # 필터7: shape_sigma / shape_window / shape_grid
 
     print("=== 이상 사이클·행 제거 (7단계) ===")
@@ -746,7 +737,7 @@ def main():
         out_path=summary_path,
     )
 
-    # 대표 셀 before/after 플롯
+    # 대표 셀의 필터 전후 용량 곡선을 그린다.
     after_caps: dict = {}
     for ds, (cell_id, *_) in before_caps.items():
         after_caps[ds] = _cap_series(postprocess_root / ds / f"{cell_id}.pkl")
@@ -760,7 +751,7 @@ def main():
 def _write_cleaning_summary(df_report: pd.DataFrame,
                              params: dict,
                              out_path: Path) -> None:
-    """7개 필터별 전체 제거율 + 셀별 제거율을 TXT 파일로 저장."""
+    """필터별 전체 제거 수·제거율과 셀별 제거 수를 TXT 파일로 쓴다."""
     import datetime
 
     total_before    = int(df_report["n_cycles_before"].sum())
@@ -840,9 +831,10 @@ def _write_cleaning_summary(df_report: pd.DataFrame,
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _cap_series(pkl_path: Path):
-    """PKL에서 방전 용량 시리즈 (cycles, caps) 반환.
+    """셀 pkl에서 사이클별 용량을 (사이클 번호 배열, 용량 배열)로 읽는다.
 
-    _1_data_unified (phase 컬럼 있음)와 _4_data_hi/clean (phase 없음) 모두 지원.
+    phase 컬럼이 있는 _1_data_unified와 없는 _4_data_hi/clean을 모두 읽는다. 파일이 없으면
+    빈 배열 두 개를 돌려준다.
     """
     if not pkl_path.exists():
         return np.array([]), np.array([])
@@ -858,7 +850,7 @@ def _cap_series(pkl_path: Path):
 def _plot_preprocess_samples(out_dir: Path,
                               before: dict, after: dict,
                               df_report: pd.DataFrame) -> None:
-    """Step 2 전처리 before/after 대표 셀 시각화 → outputs/"""
+    """데이터셋별 대표 셀의 필터 전후 용량 곡선을 out_dir에 그린다. 제거된 사이클은 빨간 x다."""
     try:
         import matplotlib
         matplotlib.use("Agg")

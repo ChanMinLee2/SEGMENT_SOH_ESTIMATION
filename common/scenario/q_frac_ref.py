@@ -1,31 +1,31 @@
-"""
-common/scenario/q_frac_ref.py — 세그멘터: 방향마다 길이 n2 세그먼트를 사이클 전체에 고르게 놓고,
-q_frac의 분모를 "과거 사이클의 전하량 + 노이즈"로 쓴다.
+"""세그멘터 q_frac_ref: 사이클을 방향마다 폭 n2인 세그먼트로 자른다.
 
-배치(2026-12-04 noscen, R7에서 이 방식만 남김)
-  방향(충전/방전)마다 시작점 linspace(0, 1-n2, k)에 길이 n2 세그먼트 k개, k = max(n_seg, ceil(1/n2))
-  (path_tag.full_cover_n_seg — 사이클 100% 커버). 세그먼트 i는 q가 [s·q_ref, (s+n2)·q_ref)인 점들이다
-  (상한 미포함). 점이 min_pts보다 적으면 버린다. 라벨은 방향뿐이라 시나리오가 2개(chg, dis)다.
-  meta["slot"](0..k-1)은 방향 안 위치 순번으로, 형태 HI의 BOL 기준 곡선을 같은 슬롯끼리 잡는 데 쓴다.
+세그먼트 위치는 전하량 비율 q / q_ref로 정한다. q_ref는 그 사이클의 실제 용량이 아니라
+"과거 사이클의 전하량 × (1 + 오차)"다. BMS가 현재 용량을 모르는 상황을 흉내 낸다.
 
-  2026-12-05(R7): 시나리오 시절의 분기를 지웠다 — 존 3개(hi/mid/lo, n1·n_samples) 배치, 존 라벨
-  (assign="position_bin"·"mid_nmid"), 랜덤 창(random_segment), n2 범위 모드(n2_start/n2_end),
-  사인파 노이즈(noise_mode="sine"), 그리고 부모 클래스 q_frac_wide.py. 옛 설정을 주면 오류를 낸다.
-  옛 데이터 폴더 이름은 path_tag.axis_path_tag가 계속 만든다.
+배치
+  방향(충전, 방전)마다 시작점 linspace(0, 1-n2, k)에 세그먼트 k개를 둔다.
+  k = max(n_seg, ceil(1/n2))라서 사이클 전체가 덮인다(path_tag.full_cover_n_seg).
+  세그먼트는 q가 [s·q_ref, (s+n2)·q_ref)인 점들이다. 점이 min_pts보다 적으면 버린다.
+  라벨은 방향뿐이다(chg, dis). meta["slot"](0..k-1)은 방향 안의 위치 순번이고,
+  형태 HI가 같은 슬롯의 BOL 곡선을 기준으로 잡는 데 쓴다.
+  옛 설정(존 배치, 존 라벨, 랜덤 창, n2 범위, 사인파 노이즈)을 주면 오류를 낸다.
 
-분모(q_ref) — docs/SOC.md §6
-  ref_lag=0이면 그 사이클 자신의 전하량(q[-1]), ref_lag≥1이면 그 (셀, 방향)에서 ref_lag개 앞 유효
-  사이클의 전하량을 쓴다(사이클 번호가 아니라 처리 순서 기준, 첫 ref_lag개는 자기 자신으로 폴백).
-  ref_hold_period=N이면 가용 순번 0, N, 2N, ...에서 재보정한 값으로 고정한다(N=1은 ref_lag=1과 같음).
-  여기에 노이즈를 곱한다: q_ref = q_ref_raw · (1 + noise).
+기준 전하량 q_ref (docs/SOC.md §6)
+  q_ref = q_ref_raw · (1 + noise).
+  ref_lag=0이면 q_ref_raw는 그 사이클 자신의 전하량 q[-1]이다.
+  ref_lag≥1이면 같은 (셀, 방향)에서 ref_lag개 앞 사이클의 전하량이다. 사이클 번호가 아니라
+  처리 순서로 세고, 처음 ref_lag개 사이클은 자기 자신을 쓴다.
+  ref_hold_period=N이면 순번 0, N, 2N, ...의 값으로 고정한다(N=1은 ref_lag=1과 같다).
 
-노이즈(noise_amp, OU)
-  (셀, 방향)별 고정 바이어스(±noise_amp/2) + Ornstein-Uhlenbeck 드리프트(정상 표준편차 noise_amp/4,
-  평균회귀 시간 noise_period_cycles), 합을 ±noise_amp로 클립한다. 시드는 crc32(ref_seed, 셀, 방향)라
-  멀티프로세싱·재실행에서 같다. calibration_period=N이면 (셀, 방향)마다 N사이클마다 드리프트를 0으로
-  되돌리고(calibration_mode="full"이면 바이어스·offset도), calibration_jitter로 주기를 셀마다 흔든다.
-  offset_amp>0이면 센서 영점오차 항 offset_err·T_cycle/3600/q_ref_raw(±noise_amp 클립)를 더한다
-  (Movassagh et al. 2021, Energies 14, 4074).
+오차 noise
+  (셀, 방향)별 고정 바이어스(±noise_amp/2)와 Ornstein-Uhlenbeck 드리프트(정상 표준편차
+  noise_amp/4, 평균회귀 시간 noise_period_cycles)의 합을 ±noise_amp로 자른다.
+  calibration_period=N이면 N사이클마다 드리프트를 0으로 되돌린다. calibration_mode="full"이면
+  바이어스와 영점오차도 0으로 되돌린다. calibration_jitter는 그 주기를 (셀, 방향)마다 흔든다.
+  offset_amp>0이면 센서 영점오차 항 offset_err·T_cycle/3600/q_ref_raw를 ±noise_amp로 잘라
+  더한다(Movassagh et al. 2021, Energies 14, 4074).
+  시드는 crc32(ref_seed, 셀, 방향)라서 병렬 실행이나 재실행에서도 값이 같다.
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ _ROUTING = [[0], [1]]   # routing[dir_idx][0] — dir_idx 0=충전, 1=방전
 
 
 class QFracRefSegmenter(Segmenter):
-    """방향별 full 배치(n_seg) + 과거 레퍼런스·노이즈 분모."""
+    """방향마다 세그먼트를 고르게 놓고, 오차가 든 과거 전하량으로 위치를 정한다."""
 
     name = "q_frac_ref"
 
@@ -55,7 +55,7 @@ class QFracRefSegmenter(Segmenter):
         min_pts: int = 10,                # 세그먼트 최소 점 수(미만이면 버림)
         ref_lag: int = 0,                 # 0=그 사이클 자신, >=1=ref_lag개 앞 사이클
         noise_amp: float = 0.03,          # 노이즈 최대 진폭(분수, 0.03=±3%)
-        noise_mode: str = "ou",           # "ou"만(옛 "sine"은 R7에서 제거)
+        noise_mode: str = "ou",           # "ou"만 허용
         noise_period_cycles: float = 200.0,  # OU 평균회귀 특성시간(사이클)
         ref_seed: int = 20260805,         # 노이즈 시드
         calibration_period: int | None = None,  # N사이클마다 드리프트 리셋. None=재보정 없음
@@ -126,7 +126,7 @@ class QFracRefSegmenter(Segmenter):
         self.offset_amp = float(offset_amp)
         self.ref_hold_period = int(ref_hold_period) if ref_hold_period is not None else None
 
-        # 시작점(방향 공통) — 사이클마다 같다.
+        # 세그먼트 시작점. 두 방향과 모든 사이클에서 같다.
         k = full_cover_n_seg(self.n_seg, self.n2)
         self._starts = [float(s) for s in np.linspace(0.0, 1.0 - self.n2, k)]
 
@@ -138,13 +138,13 @@ class QFracRefSegmenter(Segmenter):
         self._ou_state: dict[tuple[str, int], float] = {}
         self._last_calib: dict[tuple[str, int], int] = {}
         self._calib_period_cache: dict[tuple[str, int], int] = {}
-        # 마지막으로 계산한 노이즈(OU 상태를 다시 전진시키지 않고 조회 — 3_integrity 그림용)
+        # 마지막으로 계산한 오차. OU 상태를 다시 전진시키지 않고 값을 읽을 때 쓴다(3_integrity 그림).
         self._last_noise: dict[tuple[str, int], float] = {}
 
     # ── 노이즈 ───────────────────────────────────────────────────────────────
 
     def _bias_for(self, cell_id: str, direction: int) -> float:
-        """(셀, 방향)별 고정 바이어스(최대 ±noise_amp/2), 첫 호출 시 확정."""
+        """(셀, 방향)별 고정 바이어스(±noise_amp/2 이내). 첫 호출 때 정해진다."""
         key = (str(cell_id), int(direction))
         bias = self._bias.get(key)
         if bias is None:
@@ -154,7 +154,7 @@ class QFracRefSegmenter(Segmenter):
         return bias
 
     def _offset_err_for(self, cell_id: str, direction: int) -> float:
-        """(셀, 방향)별 고정 offset 오차(A), 첫 호출 시 확정."""
+        """(셀, 방향)별 고정 센서 영점오차(A). 첫 호출 때 정해진다."""
         key = (str(cell_id), int(direction))
         val = self._offset_err.get(key)
         if val is None:
@@ -164,8 +164,11 @@ class QFracRefSegmenter(Segmenter):
         return val
 
     def _noise_frac_ou(self, cell_id: str, direction: int) -> float:
-        """OU 드리프트(AR(1) 정확 이산화): phi=exp(-1/period), 정상 표준편차 noise_amp/4.
-        호출 순서를 한 스텝으로 센다. 첫 호출은 정상분포에서 초기화한다."""
+        """OU 드리프트를 한 스텝 전진시켜 돌려준다.
+
+        AR(1) 형태로 계산한다: phi = exp(-1/period), 정상 표준편차 noise_amp/4.
+        호출 한 번이 한 스텝이다. 첫 호출은 정상분포에서 뽑는다.
+        """
         key = (str(cell_id), int(direction))
         std = self.noise_amp / 4.0
         phi = float(np.exp(-1.0 / self.noise_period_cycles))
@@ -183,7 +186,7 @@ class QFracRefSegmenter(Segmenter):
         return state
 
     def _effective_calib_period(self, cell_id: str, direction: int) -> int:
-        """jitter를 반영한 재보정 주기 — (셀, 방향)마다 한 번 뽑아 고정."""
+        """jitter를 반영한 재보정 주기. (셀, 방향)마다 한 번 뽑아 고정한다."""
         key = (str(cell_id), int(direction))
         period = self._calib_period_cache.get(key)
         if period is None:
@@ -198,8 +201,11 @@ class QFracRefSegmenter(Segmenter):
         return period
 
     def _maybe_calibrate(self, cell_id: str, direction: int, cycle: int) -> None:
-        """재보정 주기가 찼으면 드리프트(full이면 바이어스·offset도)를 0으로. 첫 관측은 기준점만 기록
-        (그 시점엔 OU 상태가 아직 없어 리셋해도 _noise_frac_ou가 새로 초기화하기 때문)."""
+        """재보정 주기가 찼으면 드리프트를 0으로 되돌린다. "full"이면 바이어스와 영점오차도 되돌린다.
+
+        첫 사이클은 기준 시점만 기록한다. 그때는 OU 상태가 아직 없어서, 되돌려도
+        _noise_frac_ou가 새로 초기화하기 때문이다.
+        """
         if not self.calibration_period:
             return
         key = (str(cell_id), int(direction))
@@ -217,8 +223,12 @@ class QFracRefSegmenter(Segmenter):
                     self._offset_err[key] = 0.0
 
     def _noise_frac(self, cell_id: str, direction: int, cycle: int, q_ref_raw: float, t_cycle_s: float) -> float:
-        """바이어스 + OU 드리프트(±noise_amp 클립) [+ offset 항(따로 ±noise_amp 클립)].
-        OU 상태를 한 스텝 전진시키므로 같은 사이클에 두 번 부르면 안 된다 — 값은 _last_noise로 조회."""
+        """이 사이클의 상대 오차를 돌려준다.
+
+        바이어스와 OU 드리프트의 합을 ±noise_amp로 자르고, 영점오차 항은 따로 잘라 더한다.
+        OU 상태를 한 스텝 전진시키므로 한 사이클에 한 번만 부른다. 값을 다시 읽으려면
+        _last_noise를 쓴다.
+        """
         key = (str(cell_id), int(direction))
         self._maybe_calibrate(cell_id, direction, cycle)
         bias = self._bias_for(cell_id, direction)
@@ -230,11 +240,14 @@ class QFracRefSegmenter(Segmenter):
         self._last_noise[key] = total
         return total
 
-    # ── 분모 ─────────────────────────────────────────────────────────────────
+    # ── 기준 전하량 ──────────────────────────────────────────────────────────
 
     def _normalizer(self, direction: int, cell_id: str, cycle: int, q: np.ndarray,
                     dt: np.ndarray | None = None) -> float:
-        """이 (셀, 방향, 사이클)의 q_ref = q_ref_raw · (1 + noise). 호출마다 이력·노이즈 상태가 전진한다."""
+        """이 (셀, 방향, 사이클)의 q_ref = q_ref_raw · (1 + noise)를 돌려준다.
+
+        호출할 때마다 전하량 이력과 오차 상태가 한 스텝 전진한다.
+        """
         q_this = float(q[-1]) if len(q) > 0 else 0.0
         key = (str(cell_id), int(direction))
         hist = self._q_hist.setdefault(key, [])
@@ -247,7 +260,7 @@ class QFracRefSegmenter(Segmenter):
             else:
                 q_ref_raw = hist[((i - 1) // self.ref_hold_period) * self.ref_hold_period][1]
         elif self.ref_lag <= 0 or len(hist) <= self.ref_lag:
-            q_ref_raw = q_this                       # lag=0 또는 콜드스타트
+            q_ref_raw = q_this                       # lag=0이거나 앞 사이클이 아직 부족함
         else:
             q_ref_raw = hist[-(self.ref_lag + 1)][1]
 
@@ -258,6 +271,11 @@ class QFracRefSegmenter(Segmenter):
 
     def _extract(self, v, i, dt, q, direction: int, cell_id: str, cycle: int,
                  seg_local: int) -> tuple[list[SegmentRecord], int]:
+        """한 방향의 곡선을 슬롯별 세그먼트로 자른다.
+
+        Returns:
+            (세그먼트 목록, 다음 seg_local_id). q_ref가 0.05 Ah보다 작으면 빈 목록이다.
+        """
         q_tot = self._normalizer(direction, cell_id, cycle, q, dt)
         if q_tot < 0.05:
             return [], seg_local
@@ -292,18 +310,20 @@ class QFracRefSegmenter(Segmenter):
         chg_dt: np.ndarray | None = None,
         chg_q: np.ndarray | None = None,
     ) -> Iterator[SegmentRecord]:
+        """사이클 하나의 세그먼트를 방전, 충전 순서로 내놓는다."""
         seg_local = 0
         if len(dis_v) >= self.min_pts:
             recs, seg_local = self._extract(dis_v, dis_i, dis_dt, dis_q, -1, cell_id, cycle, seg_local)
             yield from recs
-        # 충전은 CC+CV 전체(100% = 그 사이클 실제 완충 전하량)
+        # 충전 곡선은 CC와 CV를 모두 포함한다.
         if chg_v is not None and len(chg_v) >= self.min_pts:
             recs, seg_local = self._extract(chg_v, chg_i, chg_dt, chg_q, +1, cell_id, cycle, seg_local)
             yield from recs
 
     def get_spec(self) -> ScenarioSpec:
-        # params의 키·순서는 R7 전 spec과 같다(데이터 폴더·run의 scenario_spec.json과 비트 동일).
-        # random_segment·seg_len_pts·assign·tile_scope는 지금은 고정값이지만 옛 spec 형식을 유지하려고 남긴다.
+        """방향 2개짜리 spec을 돌려준다. params에는 세그멘터 설정을 담는다."""
+        # params의 키와 순서는 이미 저장된 scenario_spec.json과 같아야 한다.
+        # random_segment, seg_len_pts, assign, tile_scope는 고정값이지만 그 형식 때문에 남긴다.
         params = {"n2": self.n2, "random_segment": False, "seg_len_pts": 20, "min_pts": self.min_pts,
                   "assign": "none", "n_seg": full_cover_n_seg(self.n_seg, self.n2), "tile_scope": "full",
                   "ref_lag": self.ref_lag, "noise_amp": self.noise_amp, "noise_mode": self.noise_mode,

@@ -1,4 +1,4 @@
-"""tqdm wrapper: provides a no-op fallback when tqdm is not installed."""
+"""tqdm 래퍼. tqdm이 없으면 진행 표시 없이 같은 이름의 함수(tqdm, trange, write)를 제공한다."""
 
 from __future__ import annotations
 from typing import Any, Iterable

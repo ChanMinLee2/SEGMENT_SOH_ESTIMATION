@@ -1,9 +1,9 @@
-"""
-4_hi_analysis/logics.py
+"""Step 4의 실행 로직. HI 추출, 상관분석, 결과 저장을 맡는다.
 
-hi_correlation.py(Step 4)의 실행 로직 — HI 추출/상관분석/결과 저장. 값은
-constants.py, 그림은 plot.py, 진입점(main)은 hi_correlation.py가 갖는다
-(2026-09-29 4파일 분리).
+값은 constants.py, 그림은 plot.py, 진입점은 hi_correlation.py에 있다.
+
+추출의 중심은 _extract_one_cell이다. 셀 pkl 하나를 읽어 사이클마다 세그멘터로 방전과 충전을
+세그먼트로 자르고, 세그먼트마다 HI 66개를 계산해 행으로 만든다.
 """
 
 import json
@@ -22,11 +22,8 @@ from tqdm.auto import tqdm
 import constants as C
 from common.scenario import get_segmenter
 from common.scenario.path_tag import axis_path_tag
-# 세그먼트 HI 계산 로직의 단일 소스는 tools/hi_compute.py(2026-09-29 tools/로 이동
-# — hi_correlation.py 전용 오케스트레이션이 아니라 여러 tools/ 스크립트가 함께
-# 참조하는 독립 계산 레지스트리라서 logics.py 소유로 두지 않는다) — stat/diff/
-# lfp/morph 66개 HI 전부 여기서 가져온다(같은 이름의 로컬 정의를 두지 않는다,
-# 2026-09-22 정리).
+# HI 계산식은 tools/hi_compute.py에만 둔다. stat/diff/lfp 60개와 형태 곡선을 여기서 가져온다.
+# 형태 거리 6개는 이 파일의 _dtw_batch로 셀 단위로 묶어 계산한다.
 from tools.hi_compute import (
     _seg_stat,
     _seg_diff,
@@ -36,17 +33,18 @@ from tools.hi_compute import (
 
 
 def _ds_dir(name: str) -> Path:
-    """데이터셋 이름 -> 원본 clean pkl 디렉터리."""
+    """데이터셋 이름에 맞는 입력(clean pkl) 폴더를 돌려준다."""
     return {"MIT": C.MIT_DIR, "HUST": C.HUST_DIR, "TJU": C.TJU_DIR, "CALCE": C.CALCE_DIR}[name]
 
 
 def build_hi_groups(seg_names: list) -> tuple:
-    """HI_GROUPS/ALL_HI_KEYS/HI_LABELS를 임의 세그먼트 이름 목록으로 빌드.
+    """세그먼트 이름 목록으로 HI 그룹, 전체 HI 키 목록, 표시 라벨을 만든다.
 
-    q_frac_ref 표준 6-시나리오가 아닌 세그먼트 이름 집합이 오더라도 동작한다.
-    hi_correlation.py::main()이 실행마다 이 함수로 새로 빌드한 값을 지역 변수로
-    받아 plot.py에 명시적으로 넘긴다 — constants.py의 초기값(정적으로 한 번
-    빌드해둔 것)을 직접 쓰지 않는다.
+    키는 "{카테고리}_{HI}_{세그먼트}" 형식이다. 지금 세그먼트 이름은 chg, dis 둘이다.
+
+    Returns:
+        (groups, all_hi_keys, labels). groups는 {"{seg} — Stat": [키, ...], ...},
+        labels는 {키: 표시 라벨}이다.
     """
     labels: dict = {}
     groups: dict = {}
@@ -67,21 +65,24 @@ def build_hi_groups(seg_names: list) -> tuple:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 카테고리 D: 형태학적 거리 헬퍼 (top-level — multiprocessing 호환)
+# 카테고리 D: 형태학적 거리 헬퍼 (워커 프로세스로 넘길 수 있게 모듈 최상위에 둔다)
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _dtw_batch(queries: np.ndarray, bol: np.ndarray) -> np.ndarray:
-    """N개 쿼리 곡선을 단일 참조 곡선에 대해 배치 DTW 계산.
+    """곡선 N개와 참조 곡선 하나 사이의 DTW 거리를 한꺼번에 계산한다.
 
-    queries: (N, n)  bol: (n,)  → (N,) 정규화 DTW 거리
-    tools/hi_compute.py::_dtw_distance와 동일한 banded DP이지만 N 차원을 numpy
-    배열 연산으로 처리. Python 루프는 n(=50) 행에 대해서만 돌므로 호출 오버헤드가
-    N배 절감됨.
+    tools/hi_compute.py의 _dtw_distance와 같은 Sakoe-Chiba 밴드 DP다. N 방향은 numpy 배열
+    연산으로 처리하고 Python 루프는 그리드 길이 n(=50)에 대해서만 돈다.
 
-    입력을 미리 float32로 캐스팅해 뺄셈 단계에서 float64 임시 배열이 안 생기게 하고,
-    N을 C._DTW_CHUNK 단위로 나눠 처리해 (N,n,n) 배열의 피크 메모리가 N(=그 셀·시나리오의
-    곡선 인스턴스 총합, 장수명 셀 × 세그먼트 수면 수천 단위까지 커질 수 있음)에 비례해
-    무한정 커지지 않게 한다(2026-08-17, 실제 HUST 장수명 셀에서 메모리 부족 실측).
+    메모리를 묶으려고 두 가지를 한다. 입력을 float32로 바꿔 큰 float64 임시 배열을 피한다.
+    N을 C._DTW_CHUNK개씩 잘라 (N,n,n) 배열이 한 번에 생기지 않게 한다.
+
+    Args:
+        queries: (N, n) 곡선들.
+        bol: (n,) 참조 곡선.
+
+    Returns:
+        (N,) DTW 거리. 경로 비용을 n으로 나눈 값이다.
     """
     N, n = queries.shape
     band = C._DTW_BAND
@@ -94,7 +95,7 @@ def _dtw_batch(queries: np.ndarray, bol: np.ndarray) -> np.ndarray:
         end = start + chunk
         q = queries[start:end]
         m = q.shape[0]
-        d = np.abs(q[:, :, None] - bol[None, None, :])  # (m,n,n), 이미 float32
+        d = np.abs(q[:, :, None] - bol[None, None, :])  # (m,n,n), float32
         dtw = np.full((m, n, n), np.inf, dtype=np.float32)
         dtw[:, 0, 0] = d[:, 0, 0]
         for j in range(1, min(band + 1, n)):
@@ -113,11 +114,14 @@ def _dtw_batch(queries: np.ndarray, bol: np.ndarray) -> np.ndarray:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# HI 추출 (top-level — multiprocessing 호환)
+# HI 추출 (워커 프로세스로 넘길 수 있게 모듈 최상위에 둔다)
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _add_phase(df: pd.DataFrame) -> pd.DataFrame:
-    """_4_data_hi/clean 스키마(phase 컬럼 없음)에 phase 컬럼을 current_A 부호로 재구성."""
+    """current_A의 부호로 phase 열(charge/discharge/rest)을 만들어 붙인다.
+
+    _4_data_hi/clean의 pkl에는 phase 열이 없다.
+    """
     df = df.copy()
     cur = df["current_A"]
     df["phase"] = "rest"
@@ -127,10 +131,9 @@ def _add_phase(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _strip_seg_suffix(d: dict, seg: str) -> dict:
-    """{"stat_v_mean_cw_chg_hi": v, ...} -> {"stat_v_mean_cw": v, ...}.
+    """키 끝의 세그먼트 접미사를 뗀다. {"stat_v_mean_cw_chg": v} -> {"stat_v_mean_cw": v}.
 
-    호출부가 _seg_stat/_seg_diff/_seg_lfp(..., seg)로 직접 만든 접미사만 제거하므로
-    (seg 문자열 자체에 언더스코어가 있어도) 항상 정확히 그 seg만 떼어낸다.
+    정확히 "_{seg}"로 끝나는 키만 바꾼다. seg에 밑줄이 있어도 그 seg만 떨어진다.
     """
     suf = f"_{seg}"
     n = len(suf)
@@ -138,8 +141,11 @@ def _strip_seg_suffix(d: dict, seg: str) -> dict:
 
 
 def _build_scen_lookup(spec_names: list) -> dict:
-    """세그먼트 이름 → scen 코드(방향 부호 있는 정수): 이름 접두사(chg/dis)+등장순서
-    (chg → 1, dis → -1)."""
+    """세그먼트 이름을 scen 코드로 바꾸는 표를 만든다.
+
+    chg로 시작하는 이름은 등장 순서대로 1, 2, ..., 나머지는 -1, -2, ...를 받는다.
+    지금 이름은 chg, dis 둘이라 chg는 1, dis는 -1이다.
+    """
     _chg_names = [s for s in spec_names if s.startswith("chg")]
     _dis_names = [s for s in spec_names if s not in _chg_names]
     return {
@@ -149,7 +155,10 @@ def _build_scen_lookup(spec_names: list) -> dict:
 
 
 def _load_cell_pkl(path: Path):
-    """셀 pkl 로드 + 최소 검증. 반환: (df_all, dataset, cell_id) 또는 실패 시 None."""
+    """셀 pkl을 읽어 (df_all, dataset, cell_id)를 돌려준다. 읽지 못하거나 cycles가 없으면 None.
+
+    phase 열이 없으면 _add_phase로 만든다.
+    """
     try:
         with open(path, "rb") as f:
             raw = pickle.load(f)
@@ -172,13 +181,18 @@ def _load_cell_pkl(path: Path):
 def _extract_segment_rows(rec_iter, spec_names: list, dataset: str, cell_id: str,
                            cyc, cap: float, scen_lookup: dict,
                            curve_buf: dict) -> list:
-    """세그먼터가 내놓는 SegmentRecord들을 HI 행(dict) 리스트로 변환.
+    """세그멘터가 내놓는 SegmentRecord들을 HI 행(dict) 목록으로 바꾼다.
 
-    방전/충전 양쪽에서 동일하게 쓴다(예전엔 두 곳에 거의 같은 코드가 복사돼 있었다 —
-    2026-09-29 통합, docs/REFACTORING.md 참고). Morph HI는 여기서 값을 확정하지
-    않고 곡선만 curve_buf에 버퍼링한다 — 실제 거리 계산은 그 사이클 루프가 전부 끝난
-    뒤 _apply_batched_morph_distances()가 세그먼트/곡선타입별로 배치 처리한다
-    (BOL 참조 곡선을 알려면 같은 시나리오의 첫 세그먼트가 먼저 나와야 하므로).
+    방전과 충전에 같이 쓴다. 행에는 식별 열과 stat/diff/lfp HI 60개가 들어간다.
+    형태 HI는 여기서 값을 정하지 않고 곡선만 curve_buf에 모은다. 거리는 셀의 사이클을 다 돈
+    뒤 _apply_batched_morph_distances가 계산한다. 기준(BOL) 곡선이 같은 묶음의 첫 세그먼트라서다.
+
+    Args:
+        rec_iter: 세그멘터의 iter_segments가 주는 SegmentRecord 반복자.
+        spec_names: 세그먼트 이름 목록. meta에 seg_name이 없을 때 scenario_id로 찾는다.
+        cap: 입력 pkl에 적힌 이 사이클의 capacity_Ah. 모든 세그먼트 행에 그대로 넣는다.
+        scen_lookup: _build_scen_lookup이 만든 이름 → scen 코드 표.
+        curve_buf: {묶음 키: {곡선 종류: [(행 dict, 곡선), ...]}}. 이 함수가 채운다.
     """
     rows = []
     for _rec in rec_iter:
@@ -190,21 +204,21 @@ def _extract_segment_rows(rec_iter, spec_names: list, dataset: str, cell_id: str
             "segment_id": int(_rec.scenario_id),
             "seg_name": seg,
             "scen": scen_lookup.get(seg, 0),
-            # zone: 옛 존 이름 열(지금은 방향 이름 "chg"/"dis"). 위치는 q_frac_lo/hi로 본다.
+            # zone에는 방향 이름("chg"/"dis")이 들어간다. 열 이름은 옛 형식에 맞춰 남긴 것이다.
+            # 세그먼트 위치는 q_frac_lo/q_frac_hi로 본다.
             "zone": _rec.meta.get("zone"),
             "q_frac_lo": _rec.meta.get("q_frac_lo"),
             "q_frac_hi": _rec.meta.get("q_frac_hi"),
-            # q_frac의 분모로 쓰인 (노이즈 낀) 참조용량 절대값(Ah) — 기록·진단용(모델 입력 아님).
-            # common/scenario/q_frac_ref.py::_extract의 q_tot 그대로(ref_lag/노이즈/재보정 반영).
+            # q_frac의 분모로 쓴 참조 용량(Ah). 세그멘터의 노이즈가 반영된 값이다.
+            # 기록과 진단에만 쓰고 모델 입력은 아니다.
             "q_ref": _rec.meta.get("q_ref"),
         }
         _srow.update(_strip_seg_suffix(_seg_stat(vs, ims, dts, qcs, seg), seg))
         _srow.update(_strip_seg_suffix(_seg_diff(vs, ims, dts, qcs, seg), seg))
         _srow.update(_strip_seg_suffix(_seg_lfp(vs, ims, dts, qcs, seg), seg))
         _mc = _seg_morph_curves(vs, ims, dts)
-        # 형태 HI의 BOL 기준 = 같은 키의 첫 유효 세그먼트. 위치 슬롯이 있으면(n_seg full 배치,
-        # 2026-12-04) 같은 방향·같은 슬롯끼리 묶는다 — 시나리오 없이 방향 하나로 묶으면 0% 위치
-        # 세그먼트 하나가 모든 위치의 기준이 되어 위치 차이가 형태 거리에 섞인다.
+        # 형태 HI의 기준(BOL)은 같은 묶음의 첫 유효 세그먼트다. 묶음은 같은 방향, 같은 슬롯이다.
+        # 방향만으로 묶으면 첫 슬롯 세그먼트가 모든 위치의 기준이 되어 위치 차이가 거리에 섞인다.
         _slot = _rec.meta.get("slot")
         _key = seg if _slot is None else f"{seg}#{int(_slot)}"
         for _ct, _arr in zip(("vt", "vq", "ve"), _mc):
@@ -215,11 +229,12 @@ def _extract_segment_rows(rec_iter, spec_names: list, dataset: str, cell_id: str
 
 
 def _prepare_charge_arrays(chg_grp: pd.DataFrame, cap: float):
-    """충전 phase 원시 배열 준비 + gap 보정 + 완전성 게이트.
+    """충전 구간의 배열 (전압, |전류|, dt, 누적 전하량)을 만든다.
 
-    len(chg_grp)<20, 또는 완전 충전 전하량(q_tc)이 0.05Ah 이하거나 등록 용량의
-    60% 미만(불완전 충전)이면 None — 이 사이클은 충전 세그먼트 HI를 추출하지
-    않는다. 반환값은 (vc, ic, dtc, qcc).
+    chg_gap_seg 행의 dt를 보정한 뒤 적분한다. 다음 경우에는 None을 돌려주고, 그 사이클은
+    충전 세그먼트를 만들지 않는다.
+      - 충전 행이 20개 미만이다.
+      - 충전 전하량이 0.05 Ah 이하이거나 cap의 60% 미만이다(불완전 충전).
     """
     if len(chg_grp) < 20:
         return None
@@ -228,13 +243,10 @@ def _prepare_charge_arrays(chg_grp: pd.DataFrame, cap: float):
     ic  = np.abs(chg_grp["current_A"].values.astype(float))
     dtc = np.clip(np.diff(tc, prepend=tc[0]), 0, None)
 
-    # chg_gap_seg=True인 행은 preprocess.py 필터4가 그 지점의 dt가 비정상적으로
-    # 크다고(CC 전환 갭 등) 판정한 곳이다(2026-08-05부터 행 단위 판정 — 사이클
-    # 전체가 아니라 그 행 하나만 플래그된다). 그 큰 dt를 누적적분(qcc)에 그대로
-    # 넣으면 그 지점 "이후" 값까지 전부 오염되므로, 이 행의 dt만 정상 구간
-    # 중앙값으로 대체한다 — V/I 값 자체는 그대로 쓰므로 정보 손실은 이 한 행의
-    # 시간정보로 국한된다(예전엔 chg_gap_seg가 하나라도 있으면 세그먼트 HI 계산
-    # 전체를 스킵했다 — MIT batch2 99.94% 사이클이 이렇게 날아갔었다).
+    # chg_gap_seg=True인 행은 전처리(2_preprocess/preprocess.py)가 dt가 비정상적으로 크다고
+    # 표시한 곳이다(CC 전환 갭 등). 표시는 사이클이 아니라 행 단위다. 큰 dt를 그대로 적분하면
+    # 그 뒤의 누적 전하량이 모두 틀어지므로, 그 행의 dt만 양수 dt의 중앙값으로 바꾼다.
+    # V와 I는 그대로 쓴다. 사이클을 통째로 버리면 MIT batch2는 거의 모든 사이클을 잃는다.
     if "chg_gap_seg" in chg_grp.columns:
         _gap_mask = chg_grp["chg_gap_seg"].to_numpy(dtype=bool)
         if _gap_mask.any():
@@ -251,19 +263,18 @@ def _prepare_charge_arrays(chg_grp: pd.DataFrame, cap: float):
 
 
 def _apply_batched_morph_distances(curve_buf: dict) -> None:
-    """곡선 버퍼(세그먼트/곡선타입별) → 배치 DTW/Fréchet 거리를 계산해 각 세그먼트
-    행(dict)에 직접 써넣는다(반환값 없음, in-place). 그 시나리오의 첫 유효
-    세그먼트를 BOL(fresh-state) 참조로 쓴다.
+    """모아 둔 곡선으로 DTW와 Fréchet 거리를 계산해 각 세그먼트 행에 써넣는다.
 
-    각 pair가 "그 세그먼트 행" 자체를 들고 있으므로 결과를 바로 그 행에 대입한다 —
-    예전엔 사이클 번호로 cycle_rows[_c]를 다시 찾아 대입해서 같은 사이클의 여러
-    세그먼트가 서로 덮어썼다(2026-08-16 이전 버그, docs/260816_RESULTS.md 참고).
+    묶음(같은 방향, 같은 슬롯)과 곡선 종류(vt, vq, ve)마다 첫 유효 세그먼트를 BOL 기준으로
+    삼는다. 버퍼의 각 항목이 행 dict를 직접 들고 있어서 결과를 그 행에 바로 넣는다.
+    사이클 번호로 행을 다시 찾으면 같은 사이클의 여러 세그먼트가 서로 덮어쓴다.
+    반환값은 없다.
     """
     for _seg, _ct_dict in curve_buf.items():
         for _ct, _pairs in _ct_dict.items():
             if not _pairs:
                 continue
-            _bol_arr = _pairs[0][1]                             # 그 시나리오의 첫 유효 세그먼트 = BOL
+            _bol_arr = _pairs[0][1]                             # 묶음의 첫 유효 세그먼트 = BOL
             _queries  = np.array([p[1] for p in _pairs])       # (N, n)
             _dtw_vals = _dtw_batch(_queries, _bol_arr)          # (N,)
             _frec_vals = np.max(np.abs(_queries - _bol_arr), axis=1)  # (N,)
@@ -273,29 +284,28 @@ def _apply_batched_morph_distances(curve_buf: dict) -> None:
 
 
 def _extract_one_cell(args) -> tuple:
-    """반환: (seg_rows, cycle_rows).
+    """셀 pkl 하나에서 세그먼트 HI 행과 사이클 행을 만든다.
 
-    seg_rows: 세그먼트 인스턴스 1개당 행 1개(native seg 포맷, HI 컬럼 접미사 없음) —
-      모델 학습 입력(5_train)이 실제로 읽는 데이터. 한 (사이클, 방향)에 세그먼트 k개면
-      k개 행이 그대로 남는다.
-    cycle_rows: 사이클 1개당 행 1개, dataset/cell_id/cycle/capacity_Ah만 포함(2026-09-28
-      이전엔 완전 사이클 Global HI(G01~G15)도 여기 같이 있었으나 진단/시각화 전용이라
-      계산 자체를 없앴다 — capacity_Ah 컬럼만 여전히 실사용, 아래 주석 참고).
+    흐름:
+      1. 세그멘터를 만들고 셀 pkl을 읽는다(_load_cell_pkl).
+      2. 사이클마다 방전 곡선을 꺼내 사이클 게이트를 본다. 걸리면 그 사이클을 건너뛴다.
+         게이트: 사이클 0, 방전 행 30개 미만, capacity_Ah가 유한하지 않거나 0.05 미만,
+         방전 전하량이 capacity_Ah의 30% 미만.
+      3. 방전을 세그먼트로 잘라 HI 행을 만든다(_extract_segment_rows).
+      4. 충전 배열을 준비해(_prepare_charge_arrays) 같은 방식으로 HI 행을 만든다.
+      5. 모든 사이클을 돈 뒤 형태 거리를 한꺼번에 계산한다(_apply_batched_morph_distances).
 
-    단계별로 헬퍼에 위임하는 얇은 오케스트레이터다(2026-09-29 분리 —
-    예전엔 5가지 관심사(인자 해석/pkl 로드/방전 추출/충전 추출/배치 거리계산)가
-    231줄짜리 함수 하나에 다 섞여 있었고, 방전·충전 추출 블록도 거의 같은 코드가
-    두 번 복사돼 있었다. docs/REFACTORING.md 참고):
-      _build_scen_lookup      — 세그먼트 이름 → scen 코드
-      _load_cell_pkl          — pkl 로드 + 검증
-      _extract_segment_rows   — SegmentRecord → HI 행(방전/충전 공용)
-      _prepare_charge_arrays  — 충전 배열 준비 + gap 보정 + 완전성 게이트
-      _apply_batched_morph_distances — 루프 후 배치 DTW/Fréchet
+    Args:
+        args: (pkl 경로, axis, axis_cfg) 또는 (pkl 경로, axis, axis_cfg, 진행률 큐).
+            워커 프로세스에 넘기려고 튜플 하나로 받는다. 큐는 병렬 실행 때만 붙는다.
+
+    Returns:
+        (seg_rows, cycle_rows).
+        seg_rows는 세그먼트 1개당 행 1개다. HI 열 이름에 세그먼트 접미사가 없다.
+        한 사이클, 한 방향에 세그먼트가 k개면 k행이다. 모델 학습(5_train)이 읽는다.
+        cycle_rows는 사이클 1개당 행 1개이고 dataset/cell_id/cycle/capacity_Ah만 있다.
+        pkl을 읽지 못하면 둘 다 빈 목록이다.
     """
-    # extract_dataset_cells()의 두 호출부(직렬/ProcessPoolExecutor)만이 실제 호출자다 — 둘 다 항상
-    # (path, axis, axis_cfg) 3-tuple이고, 병렬 실행 시에만 진행률 큐가 4번째로 붙는다.
-    # axis_cfg는 dict를 그대로 넘긴다(ProcessPoolExecutor도 pickle로 dict를 그대로
-    # 옮기므로 JSON 문자열로 왕복 인코딩할 이유가 없다 — 2026-09-29).
     if len(args) == 4:
         pkl_path_str, _axis, _axis_cfg, _progress_q = args
     else:
@@ -311,12 +321,10 @@ def _extract_one_cell(args) -> tuple:
         return [], []
     df_all, dataset, cell_id = _loaded
 
-    seg_rows: list[dict] = []      # 세그먼트 인스턴스별 행 (native seg 포맷)
-    cycle_rows: list[dict] = []    # 사이클별 행 (cycle 포맷, dataset/cell_id/cycle/capacity_Ah)
-    # {seg_name: {curve_type: [(그 세그먼트 행 dict, arr), ...]}} — 배치 DTW용 곡선 버퍼.
-    # 키를 사이클 번호가 아니라 "그 세그먼트 행 자체"로 잡아, 배치 처리 후 바로 그 행에
-    # 대입한다(사이클 단위 딕셔너리를 거치지 않으므로 여러 세그먼트가 같은 사이클번호를
-    # 공유해도 서로 안 덮어씀).
+    seg_rows: list[dict] = []      # 세그먼트 1개당 행 1개
+    cycle_rows: list[dict] = []    # 사이클 1개당 행 1개
+    # 형태 거리용 곡선 버퍼. {묶음 키: {곡선 종류: [(세그먼트 행 dict, 곡선), ...]}}.
+    # 묶음 키는 "{방향 이름}#{슬롯}"이다. 슬롯 정보가 없으면 방향 이름만 쓴다.
     _curve_buf: dict[str, dict[str, list]] = {}
 
     _progress_local = 0
@@ -346,29 +354,24 @@ def _extract_one_cell(args) -> tuple:
         q_cum   = np.cumsum(i_mag * dt) / 3600.0
         q_local = float(q_cum[-1]) if len(q_cum) > 0 else 0.0
 
-        # 실제 방전량 < 등록 용량 30% → 불완전 사이클
+        # 적분한 방전 전하량이 capacity_Ah의 30%보다 작으면 불완전 사이클로 보고 건너뛴다.
         if q_local < cap * 0.30:
             continue
 
-        # ── 사이클 행(cycle 포맷) — 완전 사이클 Global HI(G01~G15)는 더 이상 계산하지
-        # 않는다(2026-09-28, 진단/시각화 전용이었고 학습 입력도 아니었음 —
-        # build_flat_correlation_df 참고). 다만 이 행 자체(dataset/cell_id/cycle/
-        # capacity_Ah)는 계속 필요하다 — model_lib/datasets/segment_dataset.py의
-        # load_dataset_native_seg()가 이 "cycle" pkl에서 사이클 진짜 총 용량
-        # (capacity_Ah)을 읽어 세그먼트별 capacity_Ah(부분 충방전량이라 그 자체로는
-        # SOH 타깃이 될 수 없음)를 대체하는 데 실제로 쓰기 때문이다.
+        # ── 사이클 행. model_lib/datasets/segment_dataset.py의 load_dataset_native_seg가
+        # cycle pkl에서 사이클 총 용량을 읽어 세그먼트 행의 capacity_Ah(SOH 타깃)로 쓴다.
         grow: dict = {"dataset": dataset, "cell_id": cell_id,
                       "cycle": int(cyc), "capacity_Ah": cap}
 
-        # ── 방전 세그먼트 HI (segmenter 기반) ──────────────────────────────
+        # ── 방전 세그먼트 HI. iter_segments에 방전 배열만 넘긴다 ──────────────
         if q_local >= 0.05:
             seg_rows.extend(_extract_segment_rows(
                 _segmenter.iter_segments(cell_id, int(cyc), v, i_mag, dt, q_cum),
                 _spec_names, dataset, cell_id, cyc, cap, _scen_lookup, _curve_buf,
             ))
 
-        # ── 충전 세그먼트 HI (segmenter 기반) — gap 보정된 배열 + 완전성 게이트는
-        # _prepare_charge_arrays가 전담(None이면 이 사이클은 충전 HI 스킵) ──────
+        # ── 충전 세그먼트 HI. 방전 자리에 빈 배열을 넣어 충전만 자르게 한다.
+        # _prepare_charge_arrays가 None을 주면 이 사이클은 충전 세그먼트가 없다 ──────
         chg_grp = grp[grp["phase"] == "charge"].sort_values("time_s")
         _chg_arrays = _prepare_charge_arrays(chg_grp, cap)
         if _chg_arrays is not None:
@@ -400,16 +403,15 @@ def extract_dataset_cells(
     axis: str = "q_frac_ref",
     axis_cfg: dict | None = None,
 ) -> tuple:
-    """한 데이터셋 디렉터리(MIT 또는 HUST) 안의 전체 셀에 대해 _extract_one_cell을
-    병렬(ProcessPoolExecutor) 또는 직렬로 돌리고 결과를 이어붙여 반환한다
+    """데이터셋 폴더 하나의 모든 셀에 _extract_one_cell을 돌려 결과를 이어 붙인다.
 
-    반환: (df_seg, df_cycle).
+    n_workers가 1 이하면 직렬, 아니면 ProcessPoolExecutor로 병렬 실행한다.
 
-    df_seg: 세그먼트 인스턴스별 HI(native seg 포맷, 모델 학습 입력). df_cycle: 사이클별
-    dataset/cell_id/cycle/capacity_Ah 행(cycle 포맷, 완전 사이클 HI 없음). 둘 다 이
-    디렉터리(MIT 또는 HUST)의 전체 셀을 이어붙인 것.
+    Returns:
+        (df_seg, df_cycle). df_seg는 세그먼트 1개당 1행의 HI 표, df_cycle은 사이클 1개당
+        1행(dataset/cell_id/cycle/capacity_Ah)이다. 행이 없으면 빈 DataFrame이다.
     """
-    # 사이클 수가 많은 셀(파일 크기 큰 순) 먼저 배정 → 워커 간 부하 균형 개선
+    # 파일이 큰 셀부터 배정한다. 사이클이 많은 셀이 뒤에 몰리지 않아 워커 부하가 고르다.
     files = sorted(pkl_dir.glob("*.pkl"), key=lambda f: f.stat().st_size, reverse=True)
     _axis_cfg = axis_cfg or {}
     all_seg: list = []
@@ -419,9 +421,9 @@ def extract_dataset_cells(
             seg_rows, cyc_rows = _extract_one_cell((str(f), axis, _axis_cfg))
             all_seg.extend(seg_rows); all_cyc.extend(cyc_rows)
     else:
-        # 파일 완료 단위 tqdm(pbar)만으로는 큰 파일이 많이 배정된 초반에 진행률이
-        # 한참 안 움직이는 것처럼 보임 → Manager 큐로 워커의 사이클 처리량을
-        # 실시간으로 받아 별도 진행률 바(총량 미상, 카운트+속도만 표시)를 갱신.
+        # 파일 단위 진행률 바만 있으면 큰 파일이 몰린 초반에 멈춘 것처럼 보인다.
+        # 워커가 Manager 큐로 처리한 사이클 수를 보내고, 별도 스레드가 그것으로 두 번째
+        # 진행률 바를 갱신한다. 총량은 모르므로 개수와 속도만 표시한다.
         _mgr = mp.Manager()
         _progress_q = _mgr.Queue()
         _stop_evt = threading.Event()
@@ -458,17 +460,11 @@ def extract_dataset_cells(
 
 
 def build_flat_correlation_df(df_seg: pd.DataFrame, df_cycle: pd.DataFrame) -> pd.DataFrame:
-    """(d) 세그먼트 인스턴스 df + 사이클 글로벌 df → Step4 자체 상관분석/플롯 전용 wide df
-    — 옛 load_or_extract()의 8). hi_correlation.py가 load_cache()/extract_all_datasets()/
-    save_extraction_results() 다음으로 직접 호출한다(2026-10-01 분리 — 이전엔
-    load_or_extract() 안에서만 쓰여 비공개(`_` 접두)였다).
+    """세그먼트 표와 사이클 표로 상관분석과 그림에 쓰는 wide df를 만든다.
 
-    2026-08-16: 모델 학습(5_train)은 이제 df_seg를 그대로 읽으므로(세그먼트당 1행,
-    docs/260816_RESULTS.md) 이 함수의 출력은 **학습에 쓰이지 않는다** — compute_correlations/
-    plot_correlation/_plot_sample_hi가 기대하는 "사이클당 1행, 시나리오별 _{seg} 접미사
-    컬럼" 형태를 맞춰주기 위한 순수 시각화·진단용 재구성이다. 같은 (사이클,시나리오)의
-    여러 세그먼트는 여기서 평균만 낸다 — 이 평균이 모델 입력에 영향을 주지 않으므로
-    "세그먼트 단위로 독립 학습"이라는 목표와 충돌하지 않는다.
+    결과는 사이클 1개당 1행이고 HI 열 이름은 "{HI}_{세그먼트 이름}"이다. 같은 사이클, 같은
+    방향의 여러 세그먼트(슬롯)는 평균으로 합친다. 이 df는 Step 4의 상관분석과 그림에만 쓴다.
+    모델 학습은 세그먼트 표를 그대로 읽으므로 이 평균의 영향을 받지 않는다.
     """
     if df_cycle.empty:
         return pd.DataFrame()
@@ -495,12 +491,12 @@ def build_flat_correlation_df(df_seg: pd.DataFrame, df_cycle: pd.DataFrame) -> p
 
 
 def _save_sample_csvs(per_ds: dict) -> None:
-    """데이터셋별 대표 셀 첫 번째 사이클을 cycle/seg 형식으로 CSV 저장.
+    """데이터셋마다 첫 셀의 첫 사이클을 사람이 보기 쉬운 CSV 두 개(cycle, seg)로 저장한다.
 
-    per_ds: {dataset_name: (df_cycle, df_seg)}.
+    seg CSV에는 그 사이클의 세그먼트가 여러 행으로 들어간다.
 
-    seg CSV엔 이제 그 사이클의 세그먼트 인스턴스가 여러 행으로 그대로
-    남는다 — 예전엔 시나리오당 1행으로 뭉개진 걸 저장했었다.
+    Args:
+        per_ds: {데이터셋 이름: (df_cycle, df_seg)}.
     """
     sample_dir = C.HI_ROOT / "samples"
     sample_dir.mkdir(parents=True, exist_ok=True)
@@ -528,10 +524,13 @@ def _save_per_cell_hi(
     dataset: str,
     axis: str = "q_frac_ref",
 ) -> tuple:
-    """이미 cycle/seg 형식으로 나뉜 DataFrame을 셀별 pkl로 저장.
+    """세그먼트 표와 사이클 표를 셀별 pkl로 나눠 저장한다.
+
+    저장 위치는 HI_ROOT/{axis}/seg/{dataset}/과 HI_ROOT/{axis}/cycle/{dataset}/이다.
+    axis 인자에는 축 설정 폴더 경로(axis_dir)가 들어온다.
 
     Returns:
-        (df_cycle, df_seg)
+        받은 (df_cycle, df_seg)를 그대로 돌려준다.
     """
     cycle_dir = C.HI_ROOT / axis / "cycle" / dataset
     seg_dir   = C.HI_ROOT / axis / "seg"   / dataset
@@ -554,18 +553,15 @@ def _save_per_cell_hi(
 def resolve_cache_and_axis_dir(
     axis: str, axis_cfg: dict, dataset_group: str, cache_path: Path | None = None,
 ) -> tuple[Path, str]:
-    """(캐시 파일 경로, axis_dir) 계산 — load_cache()도 이 함수를 호출해서
-    쓴다(중복 정의 없이 태그 규칙 단일 소스). 실제 추출/로드 없이 경로만 알고
-    싶을 때도 쓴다(예: Step4 결과 매니페스트 작성 — hi_correlation.py는
-    load_cache()가 이미 반환한 axis_dir을 재사용하므로 이 함수를 두 번 안 부른다).
+    """(캐시 파일 경로, axis_dir)를 계산한다. 추출이나 로드는 하지 않는다.
 
-    dataset_group="lfp"(기본, MIT+HUST): 기존 캐시 경로 그대로 유지(하위호환).
-    dataset_group="ncm"(TJU+CALCE) / "all": 캐시/저장 경로에 '_{group}' 접미사를
-    붙여 기존 lfp 결과와 절대 안 겹치게 한다(2026-09-05 신규).
+    axis_dir은 HI_ROOT 아래의 축 설정 폴더 이름이다. q_frac_ref에서는 "q_frac_ref/{태그}"이고
+    태그는 axis_cfg로 정해진다. dataset_group이 "lfp"가 아니면 캐시 파일과 axis_dir에
+    "_{group}" 접미사를 붙여 lfp 결과와 겹치지 않게 한다.
     """
     cache_path = cache_path if cache_path is not None else C.CACHE_PATH
-    # 축은 q_frac_ref 하나뿐 — 파라미터별 고유 경로 태그(common/scenario/path_tag.axis_path_tag,
-    # parameters._qfref_axis_tag와 같은 함수).
+    # 태그는 common/scenario/path_tag.axis_path_tag로 만든다. parameters._qfref_axis_tag도
+    # 같은 함수를 쓴다.
     if axis == "q_frac_ref":
         _tag      = axis_path_tag(axis_cfg)
         _cache    = cache_path.parent / f"hi_features_qfref_{_tag}.pkl"
@@ -583,13 +579,15 @@ def load_cache(
     axis: str, axis_cfg: dict, dataset_group: str,
     cache_path: Path | None = None, force: bool = False,
 ) -> tuple[Path, str, pd.DataFrame | None]:
-    """(a) 캐시 경로 계산 + 캐시 hit면 즉시 로드 — 옛 load_or_extract()의 1)+2).
+    """캐시 경로를 계산하고, 캐시가 있으면 읽는다.
 
-    반환: (cache_path, axis_dir, df). df는 force=True거나 캐시가 없으면 None —
-    호출부가 None을 보고 extract_all_datasets() → save_extraction_results() →
-    build_flat_correlation_df() 순으로 직접 이어가야 한다는 신호다. axis_dir은
-    캐시 hit/miss와 무관하게 항상 반환하므로(이후 단계가 다 필요로 함), 호출부가
-    resolve_cache_and_axis_dir()를 따로 또 부를 필요 없다.
+    Returns:
+        (cache_path, axis_dir, df). force=True이거나 캐시 파일이 없으면 df는 None이다.
+        그때는 호출부가 extract_all_datasets, save_extraction_results,
+        build_flat_correlation_df를 차례로 불러야 한다. axis_dir은 항상 돌려준다.
+
+    Raises:
+        ValueError: dataset_group이 C.DATASET_GROUPS에 없을 때.
     """
     if dataset_group not in C.DATASET_GROUPS:
         raise ValueError(f"알 수 없는 dataset_group: {dataset_group!r} (선택: {list(C.DATASET_GROUPS)})")
@@ -604,12 +602,12 @@ def extract_all_datasets(
     dataset_group: str, n_workers: int = 4,
     axis: str = "q_frac_ref", axis_cfg: dict | None = None,
 ) -> tuple[dict, dict]:
-    """(b) extract_dataset_cells을 데이터셋별로 돌려 전체 셀 HI를 추출(병렬) — 옛
-    load_or_extract()의 3). 저장은 안 한다(save_extraction_results()가 담당) —
-    "추출"과 "저장"을 분리해 한 데이터셋 끝날 때마다 바로 저장하던 예전 인터리브
-    방식을 "전부 추출 → 전부 저장" 두 단계로 나눴다(최종 저장 결과는 동일).
+    """그룹의 데이터셋마다 extract_dataset_cells를 돌려 전체 셀의 HI를 추출한다.
 
-    반환: (seg_per_ds, cyc_per_ds) — 둘 다 {dataset_name: DataFrame} dict.
+    저장은 하지 않는다. save_extraction_results가 맡는다.
+
+    Returns:
+        (seg_per_ds, cyc_per_ds). 둘 다 {데이터셋 이름: DataFrame}이다.
     """
     axis_cfg = dict(axis_cfg or {})
     ds_names = C.DATASET_GROUPS[dataset_group]
@@ -628,21 +626,23 @@ def save_extraction_results(
     seg_per_ds: dict, cyc_per_ds: dict,
     axis: str, axis_cfg: dict, axis_dir: str, dataset_group: str,
 ) -> None:
-    """(c) extract_all_datasets() 결과를 전부 저장 — 옛 load_or_extract()의 4)~7):
-      4) _save_per_cell_hi — 데이터셋별 셀 단위 pkl
-      5) _save_sample_csvs — 대표 셀 1개씩 사람이 보기 쉬운 CSV
-      6) _segmenter.save_artifacts — 이번에 쓴 ScenarioSpec(축 파라미터) 저장
+    """extract_all_datasets의 결과를 저장한다.
+
+    세 가지를 쓴다.
+      - 데이터셋별 셀 단위 pkl(_save_per_cell_hi).
+      - 데이터셋마다 셀 하나의 샘플 CSV(_save_sample_csvs).
+      - 이번에 쓴 세그멘터 설정 scenario_spec.json(segmenter.save_artifacts).
     """
     ds_names = C.DATASET_GROUPS[dataset_group]
 
-    # 4) 데이터셋별 셀 단위 pkl 저장
+    # 데이터셋별 셀 단위 pkl
     for ds_name in ds_names:
         _save_per_cell_hi(seg_per_ds[ds_name], cyc_per_ds[ds_name], ds_name, axis=axis_dir)
 
-    # 5) 대표 셀 CSV 저장
+    # 샘플 CSV
     _save_sample_csvs({ds: (cyc_per_ds[ds], seg_per_ds[ds]) for ds in ds_names})
 
-    # 6) ScenarioSpec 저장
+    # ScenarioSpec. 이름은 옛 형식에 맞춰 남긴 것이고, 내용은 방향 2개와 세그멘터 설정이다.
     segmenter = get_segmenter(axis, {axis: axis_cfg or {}})
     spec_dir = C.HI_ROOT / axis_dir
     spec_dir.mkdir(parents=True, exist_ok=True)
@@ -651,11 +651,18 @@ def save_extraction_results(
 
 
 def compute_correlations(df: pd.DataFrame, all_hi_keys: list, datasets: list | None = None) -> pd.DataFrame:
-    """Spearman ρ(HI, capacity_Ah) — 데이터셋별(기본 MIT/HUST, ncm 그룹은 TJU/CALCE).
+    """데이터셋별로 HI마다 Spearman ρ(HI, capacity_Ah)를 계산한다.
 
-    all_hi_keys는 호출자가 build_hi_groups()로 방금 빌드한 값을 넘긴다(모듈
-    전역을 여기서 직접 읽지 않음 — 축에 따라 매번 재빌드되는 값이라 stale
-    import를 피하기 위함, plot.py 분리 때와 동일 원칙)."""
+    유효한 행이 30개 이하이거나 df에 그 HI 열이 없으면 NaN이다.
+
+    Args:
+        df: build_flat_correlation_df가 만든 wide df.
+        all_hi_keys: build_hi_groups가 만든 HI 키 목록.
+        datasets: 계산할 데이터셋 이름. None이면 MIT, HUST.
+
+    Returns:
+        행이 HI 키, 열이 데이터셋인 DataFrame.
+    """
     datasets = list(datasets) if datasets is not None else ["MIT", "HUST"]
     df = df.copy()
     df["dataset"] = df["dataset"].replace("MIT_MAT", "MIT")
@@ -676,14 +683,14 @@ def compute_correlations(df: pd.DataFrame, all_hi_keys: list, datasets: list | N
 
 
 def _print_run_config(axis: str, axis_cfg: dict, workers: int, force: bool) -> None:
-    """HI 추출 실행 조건(축·파라미터·경로)을 터미널에 요약 출력."""
+    """HI 추출 실행 조건(축, 파라미터, 경로)을 터미널에 출력한다."""
     try:
         _spec = get_segmenter(axis, {axis: axis_cfg}).get_spec()
         _params = _spec.params or {}
         _n_scen = _spec.n_scenarios
     except Exception:
         _params, _n_scen = dict(axis_cfg), "?"
-    # 데이터 저장 경로 태그 (resolve_cache_and_axis_dir 와 동일 규칙)
+    # 저장 폴더 이름. resolve_cache_and_axis_dir와 같은 규칙이지만 그룹 접미사는 붙이지 않는다.
     _axis_dir = f"q_frac_ref/{axis_path_tag(axis_cfg)}" if axis == "q_frac_ref" else axis
     w = 64
     print("\n" + "=" * w)
@@ -699,11 +706,11 @@ def _print_run_config(axis: str, axis_cfg: dict, workers: int, force: bool) -> N
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Step 4 결과 폴더(step_4_result/) — 2026-09-29 신규
+# Step 4 결과 폴더(step_4_result/)
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _series_stats(counts: list) -> dict:
-    """정수 리스트 → {mean, median, total, min, max} (빈 리스트면 전부 NaN/0)."""
+    """개수 목록의 {mean, median, total, min, max}를 돌려준다. 빈 목록이면 total은 0, 나머지는 NaN."""
     if not counts:
         return {"mean": float("nan"), "median": float("nan"), "total": 0,
                 "min": float("nan"), "max": float("nan")}
@@ -717,14 +724,15 @@ def _series_stats(counts: list) -> dict:
 def compute_extraction_stats(
     axis_dir: str, ds_names: list, cache_path: Path, total_rows: int,
 ) -> pd.DataFrame:
-    """Step4 추출 결과 기초 통계 — 데이터셋별 셀 수/사이클 수/세그먼트 수 분포 +
-    원본 대비 게이팅으로 제외된 사이클 수(cycles_removed_by_gate).
+    """데이터셋별 추출 통계를 낸다.
 
-    HI_ROOT/axis_dir/{cycle,seg}에 이미 저장된 산출물(_save_per_cell_hi 출력)과
-    원본 clean pkl만 읽는다 — 재추출은 하지 않는다. 캐시 히트로 이번 실행이
-    추출을 아예 안 했어도(load_cache가 pd.read_pickle로 바로 반환한 경우),
-    같은 axis_cfg로 예전에 한 번 추출됐을 때 저장된 per-cell pkl이 이미 있으므로
-    이 함수는 항상 동작한다.
+    셀 수, 셀당 사이클 수와 세그먼트 수의 분포, 게이트로 빠진 사이클 수
+    (cycles_removed_by_gate)를 담는다. 저장된 셀별 pkl(HI_ROOT/axis_dir/{cycle,seg})과
+    입력 clean pkl만 읽고 재추출은 하지 않는다. 그래서 캐시를 읽어 추출을 건너뛴 실행에서도
+    동작한다.
+
+    Returns:
+        데이터셋 1개당 1행인 DataFrame.
     """
     rows = []
     for ds in ds_names:
@@ -765,9 +773,8 @@ def compute_extraction_stats(
             "segment_count_mean": seg_stat["mean"], "segment_count_median": seg_stat["median"],
             "segment_count_total": seg_stat["total"], "segment_count_min": seg_stat["min"],
             "segment_count_max": seg_stat["max"],
-            # 원본(clean) 사이클 수 - 추출된 사이클 수 = 완전성/최소길이 게이트로
-            # 제외된 사이클 수(_extract_one_cell의 len(dis)<30 / cap 이상 / q_local
-            # 게이트, docs/REFACTORING.md 참고). raw pkl을 못 찾으면 NaN.
+            # 입력(clean) 사이클 수에서 추출된 사이클 수를 뺀 값이다. _extract_one_cell의
+            # 사이클 게이트로 빠진 수다. 입력 pkl을 하나도 못 읽으면 NaN이다.
             "cycles_removed_by_gate": removed,
         })
     return pd.DataFrame(rows)
@@ -779,11 +786,10 @@ def save_step4_result(
     stats_df: pd.DataFrame,
     manifest: dict,
 ) -> None:
-    """Step4 산출물을 실험 결과 폴더(step_4_result/)에 저장 — correlation.csv/
-    extraction_stats.csv/manifest.json. 큰 데이터(df, 셀별 seg/cycle pkl)는
-    이미 axis-config로 키가 매겨진 전역 캐시(_4_data_hi/, PKL_CACHE_ROOT)에
-    있으므로 여기 다시 복제하지 않는다 — manifest.json에 그 경로만 적어 둔다.
-    plot.py가 이 폴더 경로 하나만 받아 다시 그릴 때 이 매니페스트로 df를 찾는다.
+    """step_4_result/에 correlation.csv, extraction_stats.csv, manifest.json을 저장한다.
+
+    큰 데이터(wide df, 셀별 pkl)는 복제하지 않고 manifest.json에 경로만 적는다.
+    plot.py는 이 폴더 경로만 받아 매니페스트로 df를 찾아 다시 그린다.
     """
     step_dir.mkdir(parents=True, exist_ok=True)
     corr.to_csv(step_dir / "correlation.csv", encoding="utf-8-sig")

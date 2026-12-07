@@ -1,19 +1,22 @@
-"""
-plot_qfref_noise_offset.py — q_frac_ref 센서 offset 오차(offset_amp) 도입 전/후 비교 플랏.
+"""세그멘터 q_frac_ref의 기준 전하량 오차 모델을 설정 조건별로 그려 비교한다.
 
-기존 plot_qfref_noise.py(2026-08-10, 이후 정리됨)와 같은 느낌으로, 조건별로 (ref_lag,
-offset_amp)를 따로 줘서 QFracRefSegmenter._normalizer()가 실제로 반환하는 레퍼런스
-값을 비교한다 — 실제 추출된 두 데이터 디렉터리(예: lag-0/offset 없음 vs
-lag-1/offA-5mA)와 정확히 같은 설정 조합을 재현할 수 있도록 ref_lag도 조건마다
-바꿀 수 있다. offset 오차는 "사이클 소요시간(T_cycle)에 비례하는 절대오차"라 원본
-전류/시간 배열이 필요하므로(common/scenario/q_frac_ref.py 모듈 docstring "센서 offset
-오차" 절 참고), 이 스크립트는 _4_data_hi/clean의 원본 v/i/t를 직접 읽어 dt를 계산한다
-(추출된 cycle pkl에는 dt가 없음 — HI만 남아있음).
+조건마다 (ref_lag, offset_amp, calibration_period)를 따로 주고, 예시 셀의 방전 사이클에 대해
+QFracRefSegmenter._normalizer()가 돌려주는 기준 전하량 q_ref를 계산한다. Step 4 데이터 폴더
+두 개(예: lag-0에 offset 없음, lag-1에 offA-5mA)와 같은 설정 조합을 그대로 넣어 볼 수 있다.
+
+센서 영점오차 항은 사이클 소요 시간에 비례하므로 dt가 필요하다(common/scenario/q_frac_ref.py
+모듈 docstring의 "오차 noise"). Step 4 추출 결과에는 dt가 없어서 _4_data_hi/clean의 전류와
+시간을 직접 읽어 계산한다.
+
+그림은 셀마다 한 행이다. 왼쪽은 기준 전하량(오차 전, 오차 후, 그 사이클의 실제 방전량)이고
+오른쪽은 조건별 상대 오차(%)다. 조건별 통계는 CSV로도 쓴다.
+
+출력: 3_integrity/outputs/qfref_noise_{mode}_noise{N}pct_{조건 이름들}.png, ..._stats.csv
 
 사용:
   python 3_integrity/plot_qfref_noise_offset.py
   python 3_integrity/plot_qfref_noise_offset.py --conditions "기존:0:0,신규:1:0.005"
-  python 3_integrity/plot_qfref_noise_offset.py --ref-lag 1 --offset-amps 0,0.005   # 구버전 호환(ref_lag 공통 고정)
+  python 3_integrity/plot_qfref_noise_offset.py --ref-lag 1 --offset-amps 0,0.005   # 모든 조건에 같은 ref_lag
 """
 
 from __future__ import annotations
@@ -48,9 +51,8 @@ OUT_DIR = Path(__file__).resolve().parent / "outputs"
 EXAMPLE_CELLS = [
     ("MIT", "b1c0"), ("MIT", "b2c0"), ("MIT", "b3c0"),
     ("HUST", "1-1"), ("HUST", "1-2"), ("HUST", "1-3"),
-    # 2026-09-08: TJU/CALCE(NCM/LCO) 추가 — TJU는 온도 그룹(25/35/45°C)당 1개씩,
-    # CALCE는 Step4 게이트 통과한 13셀 중 CS2/CX2 각 화학종 대표 + 혼합 파일(txt+xlsx)
-    # 셀 1개(CX2_16, 재구성 로직 검증 겸용).
+    # TJU는 온도 그룹(25/35/45°C)마다 하나씩 골랐다. CALCE는 Step 4 추출에 남는 13셀 가운데
+    # CS2와 CX2 대표 하나씩, 그리고 txt와 xlsx가 섞인 셀 하나(CX2_16)다.
     ("TJU", "CY25-05_1-#1"), ("TJU", "CY35-05_1-#1"), ("TJU", "CY45-05_1-#1"),
     ("CALCE", "CS2_33"), ("CALCE", "CX2_34"), ("CALCE", "CX2_16"),
 ]
@@ -58,17 +60,17 @@ EXAMPLE_CELLS = [
 _PHASE_POS = 0.01
 _PHASE_NEG = -0.01
 
-# 2026-09-08: offset_amp 값 하나에 여러 조건(예: calib 유무)이 걸릴 수 있게 되면서
-# (offset_amp만으로 키를 잡던) _COLORS/_FALLBACK 조합이 서로 다른 조건에 같은 색을
-# 줄 수 있는 문제가 생겨, conditions 리스트 내 순서(idx) 기준 팔레트로 교체.
+# 조건 순서대로 색을 준다. offset_amp가 같은 조건이 여럿일 수 있어(재보정 유무 등) 값이 아니라
+# 순서로 고른다.
 _COND_COLORS = ["#4C72B0", "#C44E52", "#55A868", "#DD8452", "#8172B2", "#937860"]
 
 
 def _load_discharge_per_cycle(cell_pkl: Path) -> list[tuple[int, np.ndarray]]:
-    """(cycle, dt) 목록 + q_cum(누적 방전량)을 사이클 오름차순으로 반환.
+    """셀의 방전 구간을 사이클별 (cycle, dt, q_cum) 목록으로 읽는다. q_cum은 누적 방전량(Ah)이다.
 
-    _4_data_hi/clean 스키마는 phase 컬럼이 없어 current_A 부호로 재구성한다
-    (hi_correlation._add_phase와 동일 규칙).
+    _4_data_hi/clean에는 phase 컬럼이 없어 전류가 -0.01A 미만인 행을 방전으로 본다
+    (4_hi_analysis/logics.py의 _add_phase와 같은 기준). 방전 행이 30개 미만이거나 방전량이
+    0.05Ah 미만인 사이클은 뺀다.
     """
     raw = pd.read_pickle(cell_pkl)
     df = raw["cycles"] if isinstance(raw, dict) else raw
@@ -92,14 +94,15 @@ def _load_discharge_per_cycle(cell_pkl: Path) -> list[tuple[int, np.ndarray]]:
 
 
 def _parse_offset_amps(raw: str) -> list[float]:
+    """콤마로 나눈 문자열 "0,0.005"를 float 목록으로 바꾼다."""
     return [float(x) for x in raw.split(",") if x.strip() != ""]
 
 
 def _parse_conditions(raw: str) -> list[tuple[str, int, float, "int | None"]]:
-    """"label:ref_lag:offset_amp[:calib_period],..." ->
-    [(label, ref_lag, offset_amp, calib_period), ...].
+    """--conditions 문자열을 (label, ref_lag, offset_amp, calib_period) 목록으로 바꾼다.
 
-    calib_period 필드는 선택(생략하거나 빈 문자열이면 None=재보정 없음, 기존 동작과 동일).
+    형식은 "label:ref_lag:offset_amp[:calib_period],..."이다. calib_period를 빼거나 비워 두면
+    None(재보정 없음)이다.
     """
     out = []
     for chunk in raw.split(","):
@@ -115,6 +118,7 @@ def _parse_conditions(raw: str) -> list[tuple[str, int, float, "int | None"]]:
 
 
 def main() -> None:
+    """조건 목록을 만들고, 예시 셀마다 조건별 기준 전하량과 오차를 그려 그림과 CSV로 쓴다."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--conditions", type=str, default=None,
                         help='조건별 "label:ref_lag:offset_amp[:calib_period]" 콤마 구분 목록 '
@@ -124,7 +128,7 @@ def main() -> None:
                         help="[--conditions 없을 때만] 모든 조건 공통 ref_lag (기본 1)")
     parser.add_argument("--noise-amp", type=float, default=0.03,
                         help="레퍼런스 노이즈 최대 진폭, 분수 (기본 0.03=±3%%, 고정)")
-    parser.add_argument("--noise-mode", type=str, default="ou", choices=["ou"])   # sine은 R7에서 제거
+    parser.add_argument("--noise-mode", type=str, default="ou", choices=["ou"])   # 세그멘터가 "ou"만 받는다
     parser.add_argument("--noise-period", type=float, default=200.0)
     parser.add_argument("--offset-amps", type=str, default="0,0.005",
                         help="[--conditions 없을 때만] 비교할 offset_amp 목록(A 단위), 콤마 구분")
@@ -148,8 +152,8 @@ def main() -> None:
             (("offset=0(기존)" if a == 0 else f"offset={a*1000:.0f}mA"), args.ref_lag, a, None)
             for a in offset_amps
         ]
-        # 실제 프로덕션 레시피(offset+min_pts5+calib100)까지 포함해 비교 — offset_amps 중
-        # 0이 아닌 값이 있으면 그 최댓값 기준으로 "+calib{period}(신규)" 조건을 자동 추가한다.
+        # 실제로 쓰는 설정(offset + 재보정)도 비교에 넣는다. offset_amps에 0이 아닌 값이 있으면
+        # 그 최댓값에 재보정을 더한 조건을 하나 추가한다.
         _nonzero = [a for a in offset_amps if a > 0]
         if _nonzero and args.calibration_period and args.calibration_period > 0:
             _a = max(_nonzero)
@@ -177,12 +181,14 @@ def main() -> None:
 
         for idx, (label, ref_lag, offset_amp, calib_period) in enumerate(conditions):
             seg = QFracRefSegmenter(
-                n2=0.20, n_seg=6,   # 분모(q_ref)만 보므로 세그먼트 배치는 결과와 무관
+                n2=0.20, n_seg=6,   # q_ref만 보므로 세그먼트 배치는 결과와 무관하다
                 ref_lag=ref_lag, noise_amp=args.noise_amp,
                 noise_mode=args.noise_mode, noise_period_cycles=args.noise_period,
                 ref_seed=args.ref_seed, offset_amp=offset_amp,
                 calibration_period=calib_period, calibration_mode=args.calibration_mode,
             )
+            # _normalizer는 오차를 얹은 값만 돌려준다. 방금 쓴 오차 비율(_last_noise)로 나눠
+            # 오차 전 값을 되찾는다. direction=-1은 방전이다.
             key = (str(cell_id), -1)
             q_ref = np.empty(len(per_cycle))
             q_ref_raw = np.empty(len(per_cycle))

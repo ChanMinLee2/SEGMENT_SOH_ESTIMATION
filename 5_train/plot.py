@@ -1,8 +1,7 @@
-"""
-5_train/plot.py — Step 5(train.py) 전용 시각화 모음.
+"""Step 5(train.py)가 학습 뒤에 그리는 그림 두 가지.
 
-_plot_loss_curves: train_log_v2.csv의 손실 항(mse/l0)과 평균 OFF HI 개수를 에폭별로 시각화.
-_plot_gate_probs : 방향 게이트(충전/방전)별 gate_prob 정렬 막대.
+_plot_loss_curves: train_log_v2.csv의 손실 항(mse, l0)과 꺼진 HI 개수를 에폭별로 그린다.
+_plot_gate_probs : 방향 게이트(충전, 방전)마다 gate_prob를 큰 순서로 늘어놓은 막대를 그린다.
 
 train.py가 `from plot import _plot_loss_curves, _plot_gate_probs`로 가져다 쓴다.
 """
@@ -15,11 +14,14 @@ from models.scr_model import SCRModel
 
 
 def _plot_loss_curves(log_path: Path, output_path: Path) -> None:
-    """
-    서브플롯(1행):
-      1) 가중된 기여도(stackplot) — mse + lambda_l0*l0. 맨 위 선이 total loss(SCRLoss.forward).
-      2) 가중치를 곱하기 전 raw 값(log-scale).
-      3) (로그에 n_hi_off가 있으면) 평균 OFF raw HI 개수 — train.py::_mean_off_hi_count가 매 에폭 기록.
+    """학습 로그를 읽어 손실 항의 에폭별 추이를 한 줄짜리 그림으로 저장한다.
+
+    그림 구성:
+      1. 가중된 기여도를 쌓은 그림. mse와 lambda_l0*l0를 쌓으며 맨 위 선이 전체 손실이다.
+      2. lambda_l0를 곱하기 전의 mse와 l0. y축은 로그 눈금이다.
+      3. 꺼진 HI 개수의 방향 평균(n_hi_off)과 선택된 체크포인트 에폭. 로그에 n_hi_off 열이
+         있을 때만 그린다.
+    matplotlib이나 pandas가 없거나 로그에 손실 항 열이 없으면 그리지 않고 돌아간다.
     """
     try:
         import matplotlib
@@ -94,8 +96,14 @@ def _plot_gate_probs(
     hi_cols_ref: list[str],
     scen_k: int,
 ) -> None:
-    """
-    게이트(시나리오=방향)마다 서브플롯 1개. x축: HI 랭크, y축: gate_prob. top-k 기준선 표시.
+    """방향 게이트마다 gate_prob를 큰 순서로 늘어놓은 막대 그림을 저장한다.
+
+    x축은 HI 순위, y축은 gate_prob다. 상위 5개 막대에는 HI 이름을 적는다.
+    model.scen_gates는 방향 게이트 목록이다. 이름은 체크포인트 키에 맞춰 남긴 옛 형식이다.
+
+    Args:
+        hi_cols_ref: HI 인덱스 순서의 이름 목록. 막대 이름표에 쓴다.
+        scen_k: 빨간 기준선을 그을 순위. 상위 scen_k개의 경계를 보여 줄 뿐 선택에는 쓰이지 않는다.
     """
     try:
         import matplotlib
@@ -133,7 +141,7 @@ def _plot_gate_probs(
         ax.set_ylabel("gate_prob", fontsize=8)
         ax.set_ylim(0, 1.05)
         ax.legend(fontsize=7)
-        # 상위 5개 이름 표시
+        # 상위 5개 막대에 HI 이름을 적는다. 이름 끝의 세그먼트 접미사는 떼어 낸다.
         for rank in range(min(5, len(sorted_idx))):
             hi_name = hi_cols_ref[sorted_idx[rank]]
             short   = hi_name.split("_dis_hi")[0].split("_chg_lo")[0]

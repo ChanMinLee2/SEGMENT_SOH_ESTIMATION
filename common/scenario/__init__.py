@@ -1,9 +1,7 @@
-"""
-common/scenario/ — 세그멘터 레지스트리.
+"""세그멘터 레지스트리.
 
-세그멘터는 q_frac_ref 하나다(방향별 full 배치 n_seg + 과거 레퍼런스·노이즈 분모, q_frac_ref.py).
-2026-12-05(R7): 시나리오 시절 파일(q_frac_wide.py 부모 클래스, qfrac.py 6시나리오 기본 spec,
-랜덤 창·곡선 헬퍼)을 지웠다. 데이터 폴더 태그는 path_tag.py(옛 설정 태그 포함).
+세그멘터는 사이클 하나를 부분 세그먼트로 자른다. 지금은 q_frac_ref 하나뿐이다(q_frac_ref.py).
+데이터 폴더 이름은 path_tag.py가 만든다.
 
 사용:
   from common.scenario import get_segmenter
@@ -31,8 +29,11 @@ def get_segmenter(name: str, cfg: dict | None = None) -> Segmenter:
 
 
 def noscen_spec() -> ScenarioSpec:
-    """방향(충전/방전) 2개 spec — spec을 넘기지 않은 호출의 기본값(모델·데이터셋).
-    축 파라미터(params)는 비어 있다. 실제 학습·평가는 세그멘터가 만든 spec을 넘긴다."""
+    """방향 2개(chg, dis)짜리 기본 spec을 돌려준다.
+
+    모델이나 데이터셋을 spec 없이 만들 때 쓰는 기본값이다. params는 비어 있다.
+    학습과 평가에서는 세그멘터가 만든 spec을 넘긴다.
+    """
     return ScenarioSpec(axis="q_frac_ref", n_scenarios=2, scenario_names=["chg", "dis"], n_classes=1,
                         class_names=["all"], routing=[[0], [1]], classifier_default="none")
 

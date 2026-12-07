@@ -1,29 +1,22 @@
-"""
-1_convert/convert_tju.py — Tongji(TJU) NCM 데이터셋 전용 변환기.
+"""Tongji(TJU) NCM 원본을 공통 형식 pkl로 변환한다.
 
-MIT/HUST(convert_unified.py)와 완전히 분리된 파일 — 공용 유틸(assign_phase, save_cell,
-_fix_time_monotonicity, _remove_zero_current_rest, _remove_outlier_cycles, _run,
-PROJECT_ROOT, RAW_OUTPUT_ROOT)만 convert_unified에서 가져다 쓰고, TJU 고유 파싱 로직은
-전부 이 파일 안에 둔다.
+공용 유틸은 convert_unified에서 가져오고, TJU 고유 파싱은 이 파일에 둔다.
 
 출처: Zhu, J. et al. "Data-driven capacity estimation of commercial lithium-ion batteries
 from voltage relaxation." Nature Communications (2022). DOI: 10.5281/zenodo.6405084
-(Dataset_2_NCM_battery.zip — 130셀 중 순수 NCM 55셀만).
+(Dataset_2_NCM_battery.zip, 130셀 중 순수 NCM 55셀).
 
-원본 파일 형식: 셀 하나 = CSV 파일 하나(그 셀의 전체 수명, 날짜별로 안 쪼개짐).
+원본은 셀 하나가 CSV 파일 하나이고, 셀의 전체 수명이 한 파일에 들어 있다.
 컬럼: time/s, control/V/mA, Ecell/V, <I>/mA, Q discharge/mA.h, Q charge/mA.h,
       control/V, control/mA, cycle number
-(2026-09-05 실측 확인, ncm/CY25-05_1-#1.csv 샘플 기준)
 
-- `cycle number`가 파일 전체에 걸쳐 신뢰 가능(1부터 끝까지 연속 증가, 리셋 없음)
-  → CALCE CS2 raw txt와 달리 사이클 경계 재구성이 불필요하다.
-- `<I>/mA` 부호가 충전(+)/방전(-)으로 정확히 갈린다 → 기존 assign_phase() 그대로 재사용.
-- `time/s`는 파일(=셀 전체 수명) 기준 누적 시간이다 — MIT/HUST의 "사이클별 상대 시간"
-  관례와 다르므로, 사이클마다 첫 값을 빼서 상대 시간으로 변환한다(_make_time_relative).
-- `capacity_Ah`는 그 사이클의 Discharge_Capacity(=Q discharge/mA.h) 최댓값을 사이클 전체
-  행에 broadcast — HUST/MIT과 동일 관례(그 사이클의 "실측 방전 용량" 단일값).
+- `cycle number`는 1부터 끝까지 리셋 없이 증가한다. 사이클 경계를 따로 만들 필요가 없다.
+- `<I>/mA`는 부호가 있다(+충전, -방전). assign_phase()를 그대로 쓴다.
+- `time/s`는 셀 전체 수명 기준 누적 시간이다. 사이클마다 첫 값을 빼서 MIT/HUST와 같은
+  사이클별 상대 시간으로 바꾼다(_make_time_relative).
+- `capacity_Ah`는 그 사이클의 `Q discharge/mA.h` 최댓값이며, 사이클의 모든 행에 같은 값을 넣는다.
 
-셀 이름: CY{온도}-{충전C}_{방전C}-#{번호} (예: CY25-05_1-#1 = 25°C, 0.5C 충전, 1C 방전, 1번 셀).
+셀 이름: CY{온도}-{충전C}_{방전C}-#{번호} (예: CY25-05_1-#1은 25°C, 0.5C 충전, 1C 방전, 1번 셀).
 
 사용:
   python convert_tju.py --workers 4
@@ -46,13 +39,15 @@ from convert_unified import (
 )
 from data_directories import EXTERNAL_DATA_ROOT  # pip install -e . 로 import 가능
 
-# 2026-09-05: 디스크 공간 때문에 D 드라이브로 이전(data_directories.py의 기존
-# _4_data_hi 관례와 동일 원칙 — 이 저장소가 그 유일한 진입점이므로 여기서도 재사용).
+# 원본은 외부 드라이브에 있다. 경로는 data_directories.py 한 곳에서 정한다.
 TJU_DATA_DIR = EXTERNAL_DATA_ROOT / "_0_data_raw" / "TJU" / "Dataset_2_NCM_battery"
 
 
 def convert_tju_cell(csv_path: Path, out_dir: Path, raw_out_dir: Path) -> dict:
-    """변환 후 stats dict 반환. 스킵 시 빈 dict."""
+    """셀 CSV 하나를 변환해 raw와 unified pkl을 저장하고 요약 dict를 돌려준다.
+
+    남는 데이터가 없으면 빈 dict를 돌려준다.
+    """
     cell_id = csv_path.stem  # 예: "CY25-05_1-#1"
 
     raw = pd.read_csv(csv_path)
@@ -75,7 +70,7 @@ def convert_tju_cell(csv_path: Path, out_dir: Path, raw_out_dir: Path) -> dict:
         "phase":     phase,
         "_q_dis_mAh": q_dis_mAh,
     })
-    # 사이클별 실측 방전 용량 = 그 사이클 내 Q discharge 최댓값 (mAh -> Ah), 전체 행에 broadcast
+    # 사이클의 방전 용량은 그 사이클의 Q discharge 최댓값이다(mAh → Ah). 모든 행에 넣는다.
     cap_per_cycle = df.groupby("cycle")["_q_dis_mAh"].transform("max") / 1000.0
     df["capacity_Ah"] = cap_per_cycle
     df = df.drop(columns=["_q_dis_mAh"])
@@ -86,7 +81,7 @@ def convert_tju_cell(csv_path: Path, out_dir: Path, raw_out_dir: Path) -> dict:
         "n_cycles": df["cycle"].nunique(),
     }, df)
 
-    # ── 이상치 제거 후 _1_data_unified에 저장 (MIT/HUST와 동일 파이프라인 재사용) ──
+    # ── 이상치 제거 후 _1_data_unified에 저장 (MIT/HUST와 같은 정리 함수 사용) ──
     df = _make_time_relative(df)
     df = _fix_time_monotonicity(df)
     df, n_rest_removed = _remove_zero_current_rest(df)
@@ -119,7 +114,10 @@ def convert_tju_cell(csv_path: Path, out_dir: Path, raw_out_dir: Path) -> dict:
 
 
 def _tju_worker(args):
-    """top-level 함수 — Windows ProcessPoolExecutor 필수."""
+    """셀 하나를 변환하는 병렬 작업 함수. ("ok", stats) 또는 ("err", 메시지)를 돌려준다.
+
+    Windows의 ProcessPoolExecutor가 pickle할 수 있도록 모듈 최상위에 둔다.
+    """
     csv_path_str, out_dir_str, raw_out_dir_str = args
     try:
         stats = convert_tju_cell(Path(csv_path_str), Path(out_dir_str), Path(raw_out_dir_str))
@@ -129,7 +127,8 @@ def _tju_worker(args):
 
 
 def convert_tju(out_root: Path, target_cell: str | None = None, n_workers: int = 4) -> None:
-    out_dir     = out_root / "TJU"
+    """TJU 셀 CSV 전부(또는 target_cell 하나)를 변환하고 요약 CSV를 docs/에 쓴다."""
+    out_dir    = out_root / "TJU"
     raw_out_dir = RAW_OUTPUT_ROOT / "TJU"
 
     csv_files = sorted(TJU_DATA_DIR.glob("*.csv"))

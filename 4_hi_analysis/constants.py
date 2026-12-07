@@ -1,13 +1,10 @@
-"""
-4_hi_analysis/constants.py
+"""Step 4(hi_correlation.py)가 쓰는 값 정의.
 
-hi_correlation.py(Step 4)가 쓰는 순수 데이터 정의 — 경로, 데이터셋 그룹, HI
-라벨/그룹 메타, 숫자 상수. 함수는 두지 않는다(2026-09-29 main/plot/logics/
-constants 4파일 분리 — 로직은 logics.py, 그림은 plot.py, main()은
-hi_correlation.py가 이 모듈을 값 소스로 참조).
+경로, 데이터셋 그룹, HI 표시 라벨, 숫자 상수만 둔다. 함수는 두지 않는다.
+로직은 logics.py, 그림은 plot.py, 진입점은 hi_correlation.py에 있다.
 
-HI 그룹·라벨은 hi_correlation.py::main()이 실행마다 logics.build_hi_groups()로 만든다
-(2026-12-06 R9: 옛 6-구간 이름으로 미리 빌드해 두던 기본값은 그것을 읽던 tools/ 스크립트와 함께 삭제).
+세그먼트 이름이 붙은 HI 그룹과 라벨은 여기 없다. hi_correlation.py의 main()이 실행마다
+logics.build_hi_groups()로 만든다.
 """
 
 from pathlib import Path
@@ -23,11 +20,9 @@ CALCE_DIR    = DATA_4_HI_ROOT / "clean" / "CALCE"
 CACHE_PATH   = PKL_CACHE_ROOT / "hi_features.pkl"
 HI_ROOT      = DATA_4_HI_ROOT
 
-# 데이터셋 그룹 — "lfp"(MIT+HUST, 기존 기본값·캐시 경로 그대로 유지)와
-# "ncm"(TJU+CALCE, NCM/LCO 화학종 신규 통합, 2026-09-05) 두 축을 독립적으로
-# 돌린다. 특징 추출 함수(_extract_one_cell 등)는 화학종을 전혀 구분하지 않고
-# 그대로 재사용 — LFP 카테고리(L01–L20, plateau 물리 기반)도 포함해 두 그룹 모두
-# 동일한 코드로 계산한다(화학종별 특화 로직을 넣지 않는다는 명시적 결정).
+# 데이터셋 그룹. "lfp"는 MIT+HUST, "ncm"은 TJU+CALCE(NCM/LCO 화학종)이고 따로 돌린다.
+# 추출 코드는 화학종을 구분하지 않는다. LFP 카테고리(L01–L20, 플래토 기반)도 두 그룹에
+# 같은 코드로 계산한다.
 DATASET_GROUPS = {
     "lfp": ["MIT", "HUST"],
     "ncm": ["TJU", "CALCE"],
@@ -35,18 +30,15 @@ DATASET_GROUPS = {
 }
 
 # ── 시간/진행률 상수 ─────────────────────────────────────────────────────────
-_PHASE_POS = 0.01        # A 초과 → charge
-_PHASE_NEG = -0.01       # A 미만 → discharge
-_PROGRESS_BATCH = 20     # 사이클 N개마다 진행률 큐에 보고 (IPC 오버헤드 절감)
+_PHASE_POS = 0.01        # 전류가 이 값(A)보다 크면 charge
+_PHASE_NEG = -0.01       # 전류가 이 값(A)보다 작으면 discharge
+_PROGRESS_BATCH = 20     # 사이클 N개마다 진행률 큐에 보고한다. 프로세스 간 통신 부담을 줄인다
 
 # ── 형태학적 거리(DTW/Fréchet) 상수 ──────────────────────────────────────────
-_MORPH_GRID = 50   # 보간 그리드 해상도 (속도-정밀도 균형)
-_DTW_BAND   = 5    # Sakoe-Chiba 밴드 (그리드의 10% = 위상 이동 허용폭)
-# _dtw_batch 청크 크기 — 장수명 셀(사이클 수 많음) × n_samples>1 조합에서 (N,50,50)
-# 배열을 한 번에 만들면 N이 수천~수만까지 커져 메모리 부족이 날 수 있다(2026-08-17
-# 실측: HUST 1782사이클×4샘플=7128로 136MiB 임시 배열 할당 실패, --workers 다중 프로세스
-# 동시 실행 시 압박 가중). N을 이 크기로 잘라 처리해 피크 메모리를 셀 크기와 무관하게
-# 상한선 이하로 유지한다.
+_MORPH_GRID = 50   # 보간 그리드 해상도
+_DTW_BAND   = 5    # Sakoe-Chiba 밴드 폭. 그리드의 10%만큼 위상 이동을 허용한다
+# _dtw_batch가 한 번에 처리하는 곡선 수. 곡선 N개를 한꺼번에 넣으면 (N,50,50) 배열이 생겨
+# 장수명 셀에서 메모리가 모자란다. 이 크기로 잘라 피크 메모리를 셀 크기와 무관하게 묶는다.
 _DTW_CHUNK  = 2000
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -122,13 +114,13 @@ _LFP_LABELS = {
     "v_ent_plateau":     "H(V)|plat",
 }
 
-# 카테고리 D: 형태학적 거리 (BOL 대비 DTW / 이산 Fréchet) × 3곡선 = 6종
+# 카테고리 D: 형태 거리. BOL 곡선 대비 DTW와 이산 Fréchet를 곡선 3종에 계산해 6개다.
 _MORPH_LABELS = {
     "vt_dtw":  "DTW(V-t)",       "vq_dtw":  "DTW(V-Q)",       "ve_dtw":  "DTW(V-E)",
     "vt_frec": "Fréchet(V-t)",   "vq_frec": "Fréchet(V-Q)",   "ve_frec": "Fréchet(V-E)",
 }
 
-# 세그먼트 HI 기본 이름 (접미사 제외) — 66개/구간 순서 고정
+# 세그먼트 HI 열 이름 66개(세그먼트 접미사 없음). 순서는 고정이다.
 _SEG_HI_BASES: list = (
     [f"stat_{k}"  for k in STAT_KEYS]  +
     [f"diff_{k}"  for k in DIFF_KEYS]  +

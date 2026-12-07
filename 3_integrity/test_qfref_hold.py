@@ -1,7 +1,7 @@
-"""test_qfref_hold.py — q_frac_ref 기준 용량 고정 모드(ref_hold_period, 2026-11-18) 단위 테스트.
+"""세그멘터 q_frac_ref의 기준 용량 고정 모드(ref_hold_period) 단위 테스트.
 
 확인 항목
-  1. 하위 호환: ref_hold_period 미설정이면 경로 태그와 spec.params가 예전과 같다.
+  1. ref_hold_period를 주지 않으면 경로 태그와 spec.params에 그 항목이 생기지 않는다.
   2. N=1은 ref_lag=1과 같은 노이즈 시드에서 기준 용량이 정확히 같다.
   3. 노이즈를 끄면 순번 i(>=1) 사이클의 기준 용량은 순번 ((i-1)//N)*N 사이클의 전하량과 같다.
   4. 노이즈를 켜도 고정된 원값 위에 노이즈만 얹힌다(q_ref / 원값 - 1이 클립 범위 안).
@@ -22,12 +22,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common.scenario.path_tag import calib_path_tag  # noqa: E402
 from common.scenario.q_frac_ref import QFracRefSegmenter  # noqa: E402
 
+# 실제로 쓰는 세그멘터 설정. 테스트마다 여기에 ref_hold_period만 더한다.
 PROD = dict(n2=0.20, n_seg=6, min_pts=5, ref_lag=1, noise_amp=0.03,
             noise_mode="ou", noise_period_cycles=200.0, calibration_period=100, offset_amp=0.005)
 
 
 def _cycles(n: int = 450, seed: int = 0):
-    """가짜 셀: 사이클마다 용량이 조금씩 줄어드는 누적 전하 배열과 dt."""
+    """가짜 셀을 만든다. (사이클별 용량 배열, 사이클별 (누적 전하 배열, dt) 목록)을 돌려준다.
+
+    용량은 사이클마다 조금씩 줄어든다.
+    """
     rng = np.random.default_rng(seed)
     caps = 1.10 * (1.0 - 0.0004 * np.arange(n)) * (1 + rng.normal(0, 1e-4, n))
     out = []
@@ -39,6 +43,7 @@ def _cycles(n: int = 450, seed: int = 0):
 
 
 def _refs(seg: QFracRefSegmenter, data, direction: int = -1, cell: str = "cellA"):
+    """data의 사이클을 순서대로 넣어 세그멘터가 돌려주는 기준 용량 배열을 만든다."""
     return np.array([seg._normalizer(direction, cell, k + 2, q, dt) for k, (q, dt) in enumerate(data)])
 
 
@@ -60,7 +65,7 @@ def test_hold_pattern_noise_off():
     cfg = {**PROD, "noise_amp": 0.0, "offset_amp": 0.0}
     for N in (50, 100, 200):
         r = _refs(QFracRefSegmenter(**cfg, ref_hold_period=N), data)
-        assert np.isclose(r[0], caps[0])                     # 콜드스타트
+        assert np.isclose(r[0], caps[0])                     # 첫 사이클은 자기 자신을 쓴다
         for i in range(1, len(caps)):
             cal = ((i - 1) // N) * N
             assert np.isclose(r[i], caps[cal]), (N, i, r[i], caps[cal])

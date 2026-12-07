@@ -1,14 +1,11 @@
-"""
-common/scenario/base.py — Step 4/5 공유 계약 타입.
+"""Step 4와 Step 5·6이 주고받는 자료 구조.
 
-ScenarioSpec: Step 4가 생성하고 Step 5가 소비하는 JSON 아티팩트.
-              이 파일 하나로 모델 구조(gate 수, 분류 클래스 수, 라우팅 테이블)가
-              전부 결정된다.
+SegmentRecord: 세그먼트 하나. 세그멘터가 만들고 HI 계산 함수가 받는다.
+ScenarioSpec:  게이트 묶음의 구성. Step 4가 JSON으로 저장하고 Step 5·6이 읽어 모델을 만든다.
+Segmenter:     세그멘터의 공통 인터페이스.
 
-SegmentRecord: Segmenter → HI 추출기 사이의 중간 표현.
-               슬라이스된 V/I/t/Q 배열을 담아 HI 계산 함수에 바로 넘길 수 있다.
-
-Segmenter: 모든 축 구현체가 상속하는 ABC.
+"scenario"라는 이름은 저장된 scenario_spec.json 형식에 맞춰 남긴 것이다.
+지금은 시나리오가 방향 2개(0=충전 chg, 1=방전 dis)뿐이고 클래스는 1개다.
 """
 
 from __future__ import annotations
@@ -23,43 +20,43 @@ import numpy as np
 
 
 # ---------------------------------------------------------------------------
-# SegmentRecord — 사이클 내 한 세그먼트 슬라이스
+# SegmentRecord
 # ---------------------------------------------------------------------------
 
 @dataclass
 class SegmentRecord:
+    """사이클에서 잘라 낸 세그먼트 하나."""
+
     cell_id: str
     cycle: int
-    seg_local_id: int   # 사이클 내 세그먼트 순번 (0-indexed)
-    scenario_id: int    # 0..n_scenarios-1  → Stage B gate 라우팅 타깃
-    latent_class: int   # 0..n_classes-1    → Stage A 분류 타깃
-    direction: int      # +1=충전  /  -1=방전
-    v: np.ndarray       # voltage slice
-    i: np.ndarray       # |current| slice
-    dt: np.ndarray      # time delta slice
-    q: np.ndarray       # cumulative capacity slice (Ah)
-    meta: dict = field(default_factory=dict)  # {q_frac_lo, q_frac_hi, seg_name, ...}
+    seg_local_id: int   # 사이클 안 순번(0부터, 방전이 먼저)
+    scenario_id: int    # 어느 게이트 묶음을 쓸지: 0=충전, 1=방전
+    latent_class: int   # 항상 0
+    direction: int      # +1=충전, -1=방전
+    v: np.ndarray       # 전압 (V)
+    i: np.ndarray       # 전류 크기 (A)
+    dt: np.ndarray      # 시간 간격 (s)
+    q: np.ndarray       # 누적 전하량 (Ah)
+    meta: dict = field(default_factory=dict)  # q_frac_lo, q_frac_hi, slot, q_ref 등
 
 
 # ---------------------------------------------------------------------------
-# ScenarioSpec — Step 4 출력 / Step 5 입력 계약
+# ScenarioSpec
 # ---------------------------------------------------------------------------
 
 @dataclass
 class ScenarioSpec:
-    axis: str                        # "qfrac" | "protocol" | "vwindow" | "rcs" | "cluster"
-    n_scenarios: int                 # Stage B gate 개수
-    scenario_names: list[str]        # 길이 = n_scenarios
-    n_classes: int                   # Stage A 분류 클래스 수
-    class_names: list[str]           # 길이 = n_classes
+    """게이트 묶음의 구성. scenario_spec.json으로 저장된다."""
+
+    axis: str                        # 세그멘터 이름 ("q_frac_ref")
+    n_scenarios: int                 # 게이트 묶음 수 (2: 충전, 방전)
+    scenario_names: list[str]        # ["chg", "dis"]
+    n_classes: int                   # 방향 안의 클래스 수 (1)
+    class_names: list[str]           # ["all"]
     routing: list[list[int]]         # routing[dir_idx][latent_class] = scenario_id
                                      #   dir_idx: 0=충전, 1=방전
-    classifier_default: str          # "mlp_probe" | "rule" | "centroid" | "none"
-    params: dict = field(default_factory=dict)  # 축별 재현 파라미터
-
-    # ------------------------------------------------------------------
-    # 편의 프로퍼티
-    # ------------------------------------------------------------------
+    classifier_default: str          # "none"
+    params: dict = field(default_factory=dict)  # 세그멘터 설정(데이터를 다시 만들 때 필요한 값)
 
     @property
     def charge_scenario_ids(self) -> list[int]:
@@ -79,11 +76,8 @@ class ScenarioSpec:
                     return dir_idx, cls
         raise ValueError(f"scenario_id={scenario_id} not found in routing {self.routing}")
 
-    # ------------------------------------------------------------------
-    # 직렬화
-    # ------------------------------------------------------------------
-
     def save(self, path: Path) -> None:
+        """JSON으로 저장한다. 상위 폴더가 없으면 만든다."""
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         data = {
@@ -100,6 +94,7 @@ class ScenarioSpec:
 
     @classmethod
     def load(cls, path: Path) -> "ScenarioSpec":
+        """save가 쓴 JSON을 읽는다. params가 없으면 빈 dict로 둔다."""
         data = json.loads(Path(path).read_text())
         return cls(
             axis=data["axis"],
@@ -114,15 +109,16 @@ class ScenarioSpec:
 
 
 # ---------------------------------------------------------------------------
-# Segmenter ABC
+# Segmenter
 # ---------------------------------------------------------------------------
 
 class Segmenter(ABC):
+    """세그멘터의 공통 인터페이스."""
+
     name: str = "base"
 
     def fit(self, train_cells) -> None:
-        """오프라인 보정이 필요한 축(cluster, vwindow auto_range)만 구현.
-        무상태 축(qfrac, protocol)은 no-op."""
+        """학습 셀로 미리 맞출 것이 있는 세그멘터만 구현한다. 기본은 아무것도 하지 않는다."""
 
     @abstractmethod
     def iter_segments(
@@ -138,12 +134,12 @@ class Segmenter(ABC):
         chg_dt: np.ndarray | None = None,
         chg_q: np.ndarray | None = None,
     ) -> Iterator[SegmentRecord]:
-        """사이클 1개의 dis/chg 배열을 받아 SegmentRecord를 yield."""
+        """사이클 하나의 방전·충전 배열을 받아 세그먼트를 차례로 내놓는다."""
 
     @abstractmethod
     def get_spec(self) -> ScenarioSpec:
-        """이 Segmenter가 생성하는 ScenarioSpec 반환."""
+        """이 세그멘터가 만드는 세그먼트의 ScenarioSpec을 돌려준다."""
 
     def save_artifacts(self, out_dir: Path) -> None:
-        """spec JSON + 축별 아티팩트(centroids 등)를 out_dir에 저장."""
+        """spec을 out_dir/scenario_spec.json으로 저장한다."""
         self.get_spec().save(Path(out_dir) / "scenario_spec.json")

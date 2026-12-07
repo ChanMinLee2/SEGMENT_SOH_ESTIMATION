@@ -1,18 +1,23 @@
-﻿"""
-convert_unified.py
+﻿"""Step 1: 원본 배터리 데이터를 셀별 공통 형식 pkl로 변환한다.
 
-MIT(FastCharge) / HUST 데이터를 배터리 ID별 통일 구조로 변환.
-MIT는 .mat (HDF5) 파일 직접 파싱, HUST는 원본 pkl 변환.
-병렬 처리 지원 (--workers N, 기본 3).
+MIT(FastCharge)와 HUST는 이 파일이 직접 변환한다. MIT는 .mat(HDF5)를 파싱하고, HUST는
+원본 pkl을 읽는다. TJU와 CALCE는 convert_tju.py, convert_calce.py에 맡긴다. 그 두 파일은
+이 모듈의 공용 유틸(phase 판정, 저장, 이상치 제거, 병렬 실행)을 가져다 쓴다.
 
-파일 포맷:
-  MIT  : data/FastCharge/*.mat  (HDF5 배치 파일 3개)
-  HUST : data/our_data/our_data/{cell_id}.pkl
+흐름(셀마다):
+  1. 원본을 파싱해 cycles DataFrame을 만들고 _0_data_raw/{데이터셋}/에 그대로 저장한다.
+  2. 빈 사이클 제거(MIT만), 시간 단조 보정, 전류 0인 rest 행 제거, 용량 이상 사이클 제거를
+     거쳐 _1_data_unified/{데이터셋}/에 저장한다.
+  3. 변환이 끝나면 데이터셋별 대표 셀 그림을 1_convert/outputs/에 그린다.
+
+입력:
+  MIT  : _0_data_raw/FastCharge/*.mat  (HDF5 배치 파일 3개)
+  HUST : _0_data_raw/our_data/our_data/{cell_id}.pkl
 
 출력:
-  _0_data_raw/MIT/{bNcN}.pkl  + .csv       (이상치 제거 없는 파싱 원본, DELETE_CELLS 포함)
+  _0_data_raw/MIT/{bNcN}.pkl  + .csv       (이상치 제거 전, DELETE_CELLS 포함)
   _0_data_raw/HUST/{cell_id}.pkl + .csv
-  _1_data_unified/MIT/{bNcN}.pkl  + .csv   (b1c0 ~ b3c46, 필터 적용)
+  _1_data_unified/MIT/{bNcN}.pkl  + .csv   (DELETE_CELLS 제외, 정리 적용)
   _1_data_unified/HUST/{cell_id}.pkl + .csv
   docs/mit_conversion_summary.csv
   docs/hust_conversion_summary.csv
@@ -20,19 +25,20 @@ MIT는 .mat (HDF5) 파일 직접 파싱, HUST는 원본 pkl 변환.
 cycles DataFrame 컬럼:
   _0_data_raw    : cycle, time_s, voltage_V, current_A, temperature_C, capacity_Ah, phase
   _1_data_unified: cycle, time_s, voltage_V, current_A, capacity_Ah, phase
-  (온도는 HI 추출에 사용하지 않으므로 _1_data_unified에서 제거)
+  온도는 뒤 단계에서 쓰지 않아 _1_data_unified에서 뺀다. TJU/CALCE는 처음부터 온도 컬럼이 없다.
 
 사용:
   python convert_unified.py --dataset all --workers 3
   python convert_unified.py --dataset mit
   python convert_unified.py --dataset hust --workers 6
-  python convert_unified.py --dataset hust --cell 1-1   # HUST 단일 셀
-  python convert_unified.py --no-cache                  # 캐시 무시, 원본부터 재변환
+  python convert_unified.py --no-cache                  # 캐시를 무시하고 원본부터 다시 변환
 
-캐시 동작:
-  _0_data_raw/MIT/ 또는 _0_data_raw/HUST/ 에 PKL 파일이 있으면 MAT/원본 파싱을 건너뛰고
-  캐시에서 로드 후 동일한 이상치 제거 파이프라인을 적용해 _1_data_unified/ 를 재생성.
-  캐시 PKL에는 누적 시간이 미적용된 상태(사이클별 상대 시간)로 저장됨.
+--dataset과 --workers의 기본값은 parameters.py의 ACTIVE_DATASET, ACTIVE_WORKERS다.
+
+캐시(MIT/HUST만):
+  _0_data_raw/MIT/ 또는 _0_data_raw/HUST/에 pkl이 있으면 원본 파싱을 건너뛰고, 그 pkl에
+  같은 정리 과정을 적용해 _1_data_unified/를 다시 만든다. 캐시 pkl의 time_s는 사이클별
+  상대 시간이다.
 """
 
 import argparse
@@ -50,7 +56,7 @@ import pandas as pd
 from tqdm.auto import tqdm
 
 PROJECT_ROOT  = Path(__file__).resolve().parent.parent
-import parameters as P  # 실행 환경/데이터셋 선택 단일 소스 (pip install -e . 로 import 가능)
+import parameters as P  # 데이터셋 선택과 워커 수의 기본값 (pip install -e . 로 import 가능)
 MIT_MAT_DIR   = PROJECT_ROOT / "_0_data_raw" / "FastCharge"
 HUST_PKL_DIR  = PROJECT_ROOT / "_0_data_raw" / "our_data" / "our_data"
 OUTPUT_ROOT     = PROJECT_ROOT / "_1_data_unified"
@@ -70,13 +76,14 @@ MAT_FILES = {
     "batch3": "2018-04-12_batchdata_updated_struct_errorcorrect.mat",
 }
 
+# _1_data_unified에 넣지 않는 불량 셀. _0_data_raw에는 저장한다.
 DELETE_CELLS = {
     "batch1": {"b1c8", "b1c10", "b1c12", "b1c13", "b1c22",
-               "b1c18"},   # rest 구간 전압 오염(cycle 34~53), 측정 이상
+               "b1c18"},   # b1c18: rest 구간 전압 오염(cycle 34~53), 측정 이상
     "batch3": {"b3c2", "b3c23", "b3c32", "b3c37", "b3c42", "b3c43"},
 }
 
-# (batch1_key, batch2_key) — Batch2 연속 셀 → Batch1에 병합
+# (batch1 키, batch2 키). batch2에서 이어서 시험한 셀이며 batch1 셀 뒤에 붙인다.
 CONTINUING = [
     ("b1c0", "b2c7"),
     ("b1c1", "b2c8"),
@@ -92,6 +99,7 @@ CONTINUING_B2_KEYS = {b2k for _, b2k in CONTINUING}
 # ---------------------------------------------------------------------------
 
 def assign_phase(current_A: np.ndarray) -> list:
+    """전류 부호로 행마다 "charge" / "discharge" / "rest"를 정한다(임계값 ±0.01A)."""
     return [
         "charge" if i > PHASE_POS else ("discharge" if i < PHASE_NEG else "rest")
         for i in current_A
@@ -99,6 +107,7 @@ def assign_phase(current_A: np.ndarray) -> list:
 
 
 def save_cell(out_dir: Path, cell_id: str, meta: dict, df: pd.DataFrame):
+    """셀 하나를 {"meta", "cycles"} pkl과 같은 이름의 csv로 저장한다."""
     out_dir.mkdir(parents=True, exist_ok=True)
     safe_id = cell_id.replace("/", "-")
     with open(out_dir / f"{safe_id}.pkl", "wb") as f:
@@ -110,12 +119,17 @@ def _remove_outlier_cycles(df: pd.DataFrame,
                            window: int = 11,
                            sigma: float = 2.5,
                            min_std: float = 0.01) -> tuple:
-    """Rolling-median 기반 이상 사이클 제거 (MIT·HUST 공통).
+    """방전 용량이 이동 중앙값에서 크게 벗어난 사이클을 제거한다(모든 데이터셋 공통).
 
-    window 내 중앙값에서 sigma × std 이상 벗어난 사이클을 제거.
-    - RPT  (고용량, ~+70% 급상승) : 상단 이상치
-    - HPPC (저용량, 펄스 진단)    : 하단 이상치
-    min_std: 정상 열화 구간 std 플로어 — 너무 작은 std로 인한 오탐 방지.
+    window 안의 중앙값에서 sigma × std보다 멀리 떨어진 사이클을 뺀다. 용량이 갑자기
+    뛰는 RPT 사이클(약 +70%)과 용량이 낮은 HPPC 펄스 진단 사이클이 여기서 걸린다.
+    사이클 수가 window보다 적으면 아무것도 빼지 않는다.
+
+    Args:
+        min_std: std의 하한. 정상 열화 구간은 std가 아주 작아 오탐이 나므로 막는다.
+
+    Returns:
+        (정리된 DataFrame, 제거한 사이클 수).
     """
     dis   = df[df["phase"] == "discharge"]
     cap_s = dis.groupby("cycle")["capacity_Ah"].first().dropna().sort_index()
@@ -136,14 +150,14 @@ def _remove_outlier_cycles(df: pd.DataFrame,
 
 
 def _remove_empty_cycles(df: pd.DataFrame, min_active_rows: int = 5) -> tuple:
-    """charge/discharge 행이 min_active_rows 미만인 사이클 제거.
+    """charge/discharge 행이 min_active_rows 미만인 사이클을 제거한다.
 
-    MIT cycle 1처럼 rest 2행만 존재하는 초기화 아티팩트를 제거.
+    MIT cycle 1처럼 rest 2행만 있는 초기화 흔적을 없앤다. (DataFrame, 제거 수)를 돌려준다.
     """
     active = df[df["phase"].isin(["charge", "discharge"])]
     active_counts = active.groupby("cycle").size()
     bad_cycles = set(active_counts[active_counts < min_active_rows].index)
-    # active 행이 아예 없는 사이클도 포함
+    # charge/discharge 행이 하나도 없는 사이클도 뺀다.
     all_cycles = set(df["cycle"].unique())
     active_cycles = set(active_counts.index)
     bad_cycles |= (all_cycles - active_cycles)
@@ -155,9 +169,9 @@ def _remove_empty_cycles(df: pd.DataFrame, min_active_rows: int = 5) -> tuple:
 
 
 def _remove_zero_current_rest(df: pd.DataFrame) -> tuple:
-    """rest 행 중 current_A == 0.0인 행 제거.
+    """rest 행 가운데 current_A가 정확히 0.0인 행을 제거한다.
 
-    _fix_time_monotonicity 이후에 호출.
+    _fix_time_monotonicity 다음에 부른다. (DataFrame, 제거한 행 수)를 돌려준다.
     """
     mask = (df["phase"] == "rest") & (df["current_A"] == 0.0)
     n = int(mask.sum())
@@ -167,14 +181,10 @@ def _remove_zero_current_rest(df: pd.DataFrame) -> tuple:
 
 
 def _make_time_relative(df: pd.DataFrame) -> pd.DataFrame:
-    """time_s를 "파일(셀) 전체 누적" -> "사이클별 상대 시간"으로 변환.
+    """time_s에서 사이클마다 첫 값을 빼서 사이클별 상대 시간으로 바꾼다.
 
-    MIT/HUST 원본은 이미 사이클별 상대 시간으로 들어오지만(각 사이클 raw 데이터가
-    자기 자신의 t[0]을 기준으로 만들어짐), TJU/CALCE 원본은 파일 전체(또는 셀 전체
-    수명) 기준 누적 시간이라 이 변환이 필요하다(convert_tju.py/convert_calce.py 전용,
-    2026-09-05 추가). _fix_time_monotonicity보다 먼저 호출할 것 — 그쪽은 사이클 내
-    지역적 역전만 고치지 전역 오프셋은 안 건드리므로 순서를 바꿔도 결과는 같지만,
-    "먼저 상대시간으로 만들고 그 다음 단조성 보정"이 의미상 자연스럽다.
+    TJU/CALCE 원본은 파일 또는 셀 전체 기준 누적 시간이라 이 변환이 필요하다. MIT/HUST는
+    이미 사이클별 상대 시간이라 쓰지 않는다. _fix_time_monotonicity보다 먼저 부른다.
     """
     df = df.copy()
     first = df.groupby("cycle")["time_s"].transform("first")
@@ -183,17 +193,16 @@ def _make_time_relative(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _fix_time_monotonicity(df: pd.DataFrame) -> pd.DataFrame:
-    """사이클 내 time_s 역방향 점프를 단조 증가로 보정.
+    """사이클 안에서 time_s가 뒤로 가는 구간을 눌러 단조 증가로 만든다.
 
-    사이클 간 누적 오프셋은 적용하지 않으며 사이클마다 시간이 초기화됨.
-    MIT 원본 타임스탬프의 분 단위 정밀도 문제로 발생하는 사이클 내 역방향 점프를
-    np.maximum.accumulate로 제거.
+    MIT 원본 타임스탬프는 분 단위 정밀도 때문에 사이클 안에서 시간이 뒤로 갈 때가 있다.
+    누적 최댓값으로 바꿔 없앤다. 사이클 사이는 잇지 않으므로 사이클마다 시간이 새로 시작한다.
     """
     df = df.copy()
     for cyc in sorted(df["cycle"].unique()):
         mask = df["cycle"] == cyc
         t = df.loc[mask, "time_s"].values.astype(float)
-        t = np.maximum.accumulate(t)          # 사이클 내 단조성 보정
+        t = np.maximum.accumulate(t)
         df.loc[mask, "time_s"] = t
     return df
 
@@ -203,18 +212,16 @@ def _fix_time_monotonicity(df: pd.DataFrame) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 
 def _read_ref(f, ref):
-    """HDF5 Reference → 1D numpy float array."""
+    """HDF5 Reference가 가리키는 값을 1차원 float 배열로 읽는다."""
     data = f[ref][()]
     return np.atleast_1d(data.flatten()).astype(float)
 
 
 def _load_summary_field(f, s_grp, key):
-    """
-    summary group의 한 필드를 1D float array로 반환.
+    """summary 그룹의 필드 하나를 1차원 float 배열로 읽는다.
 
-    MATLAB HDF5 저장 방식:
-      1) Cell array → (1, N) HDF5 Reference 배열
-      2) Numeric array → 직접 float 값 배열
+    MATLAB은 필드를 두 가지로 저장한다. cell array면 (1, N) HDF5 Reference 배열이고,
+    숫자 배열이면 값이 바로 들어 있다. 두 경우를 모두 처리한다.
     """
     raw  = s_grp[key][()]
     flat = raw.flatten()
@@ -226,12 +233,10 @@ def _load_summary_field(f, s_grp, key):
 
 
 def _load_cycle_field(f, c_grp, field, j):
-    """
-    cycles group의 j번째 사이클 한 필드를 1D float array로 반환.
+    """cycles 그룹에서 j번째 사이클의 필드 하나를 1차원 float 배열로 읽는다.
 
-    저장 방식:
-      1) (n_cycles, 1) HDF5 Reference 배열 → 역참조
-      2) (n_cycles, n_points) 직접 float 배열 → j번째 행
+    (n_cycles, 1) Reference 배열이면 역참조하고, (n_cycles, n_points) 숫자 배열이면
+    j번째 행을 쓴다.
     """
     raw  = c_grp[field][()]
     elem = raw[j, 0]
@@ -241,11 +246,15 @@ def _load_cycle_field(f, c_grp, field, j):
 
 
 def _build_cell_df(cycle_nums, QD_arr, cycles_raw, policy):
-    """사이클 raw 데이터 리스트 → DataFrame 변환."""
+    """MIT 셀 하나의 사이클별 원시 배열을 cycles DataFrame으로 만든다.
+
+    time_s는 사이클 첫 값을 0으로 둔 상대 시간(초)이고, capacity_Ah는 summary의 QDischarge다.
+    policy 인자는 쓰지 않는다.
+    """
     rows = []
     for cyc_num, QD, raw in zip(cycle_nums, QD_arr, cycles_raw):
         cyc = int(cyc_num)
-        if cyc == 0:   # 출고 진단 사이클 제외
+        if cyc == 0:   # 출고 진단 사이클은 뺀다
             continue
 
         I, V, T = raw["I"], raw["V"], raw["T"]
@@ -259,7 +268,7 @@ def _build_cell_df(cycle_nums, QD_arr, cycles_raw, policy):
 
         rows.append(pd.DataFrame({
             "cycle":         cyc,
-            "time_s":        (t - t[0]) * 60.0,   # minutes → seconds, 상대 시간
+            "time_s":        (t - t[0]) * 60.0,   # 분 → 초, 사이클 시작 기준
             "voltage_V":     V,
             "current_A":     I,
             "temperature_C": T,
@@ -271,11 +280,13 @@ def _build_cell_df(cycle_nums, QD_arr, cycles_raw, policy):
 
 
 def _parse_batch(args):
-    """
-    MAT 파일 1개를 파싱해 셀별 raw 데이터 dict를 반환.
-    top-level 함수 — Windows ProcessPoolExecutor 필수.
+    """MAT 배치 파일 하나를 파싱해 셀별 원시 데이터를 돌려준다.
 
-    반환: (batch_key, {cell_key: {cycle_nums, QD_arr, cycle_life, policy, cycles_raw}})
+    Windows의 ProcessPoolExecutor가 pickle할 수 있도록 모듈 최상위에 둔다.
+    파싱에 실패한 셀은 경고만 찍고 건너뛴다.
+
+    Returns:
+        (batch_key, {cell_key: {cycle_nums, QD_arr, cycle_life, policy, cycles_raw}}).
     """
     batch_key, mat_path_str, prefix = args
     mat_path = Path(mat_path_str)
@@ -336,13 +347,21 @@ def _process_and_save_mit(cell_key: str, cell_data: dict, batch_num: int,
                           out_dir: Path, raw_out_dir: Path,
                           is_deleted: bool = False,
                           df_extra: pd.DataFrame = None) -> dict:
-    """셀 raw 데이터 → raw 저장 → (불량 셀 제외) 이상치 제거 → unified 저장."""
+    """MIT 셀 하나를 raw로 저장하고, 불량 셀이 아니면 정리해서 unified로 저장한다.
+
+    Args:
+        is_deleted: DELETE_CELLS에 든 셀이면 True. raw만 저장하고 빈 dict를 돌려준다.
+        df_extra: batch2에서 이어진 사이클. 사이클 번호를 밀어서 뒤에 붙인다.
+
+    Returns:
+        요약 dict. unified에 저장하지 않았으면 빈 dict.
+    """
     df = _build_cell_df(cell_data["cycle_nums"], cell_data["QD_arr"],
                         cell_data["cycles_raw"], cell_data["policy"])
     if df.empty:
         return {}
 
-    # 연속 셀(batch2 → batch1 병합)
+    # batch2에서 이어진 사이클을 batch1 마지막 사이클 다음 번호부터 붙인다.
     if df_extra is not None and not df_extra.empty:
         df_extra  = df_extra.copy()
         b1_last   = df["cycle"].max()
@@ -350,9 +369,8 @@ def _process_and_save_mit(cell_key: str, cell_data: dict, batch_num: int,
         df_extra["cycle"] = df_extra["cycle"] + (b1_last + 1 - b2_start)
         df = pd.concat([df, df_extra], ignore_index=True)
 
-    # ── raw 저장 (이상치 제거 없음, 누적 시간 미적용, DELETE_CELLS 포함) ─────
-    # 누적 시간 미적용: 캐시 로드 시 _remove_empty_cycles → _fix_time_monotonicity
-    # 순서를 unified 파이프라인과 동일하게 유지하기 위함
+    # ── raw 저장 (이상치 제거 없음, DELETE_CELLS 포함) ──────────────────────
+    # 아무 정리도 하지 않은 상태로 저장한다. 캐시 모드가 이 pkl에 같은 순서의 정리를 적용한다.
     save_cell(raw_out_dir, cell_key, {
         "cell_id":       cell_key,
         "dataset":       "MIT",
@@ -361,19 +379,19 @@ def _process_and_save_mit(cell_key: str, cell_data: dict, batch_num: int,
         "n_cycles":      df["cycle"].nunique(),
     }, df)
 
-    # 불량 셀은 _1_data_unified에 저장하지 않음
+    # 불량 셀은 _1_data_unified에 저장하지 않는다.
     if is_deleted:
         return {}
 
-    # rest-only 빈 사이클 제거 (MIT cycle 1 초기화 아티팩트 등)
+    # rest만 있는 빈 사이클을 뺀다(MIT cycle 1의 초기화 흔적 등).
     df, n_empty = _remove_empty_cycles(df)
     if df.empty:
         return {}
 
-    # time_s 단조 누적 보정 (사이클 간 불연속 + 사이클 내 역방향 점프)
+    # 사이클 안에서 time_s가 뒤로 가는 구간을 고친다.
     df = _fix_time_monotonicity(df)
 
-    # rest 행 중 전류 0.0A 제거 (_fix_time_monotonicity 이후)
+    # 전류가 0.0A인 rest 행을 뺀다.
     df, n_rest_removed = _remove_zero_current_rest(df)
 
     df, n_outliers = _remove_outlier_cycles(df)
@@ -418,6 +436,12 @@ def _process_and_save_mit(cell_key: str, cell_data: dict, batch_num: int,
 
 def convert_mit(out_root: Path, target_cell: str = None, n_workers: int = 3,
                 no_cache: bool = False):
+    """MIT 전체 셀을 변환하고 요약 CSV를 docs/에 쓴다.
+
+    _0_data_raw/MIT/에 pkl이 있고 no_cache가 아니면 캐시 모드로 그 pkl만 다시 정리한다.
+    아니면 MAT 배치 3개를 병렬로 파싱하고, batch2에서 이어진 셀을 batch1 셀에 붙여 저장한다.
+    target_cell은 지원하지 않으며 줘도 전체를 변환한다.
+    """
     out_dir = out_root / "MIT"
     out_dir.mkdir(parents=True, exist_ok=True)
     raw_out_dir = RAW_OUTPUT_ROOT / "MIT"
@@ -435,6 +459,7 @@ def convert_mit(out_root: Path, target_cell: str = None, n_workers: int = 3,
         # ── 캐시 모드: _0_data_raw/MIT/ PKL → 이상치 제거 → _1_data_unified ────────
         print(f"\n=== MIT 캐시 모드: {len(raw_pkls)}개 셀  ({raw_out_dir}) ===")
         all_delete = {k for keys in DELETE_CELLS.values() for k in keys}
+        # 이전 실행이 남긴 불량 셀의 unified 파일을 지운다.
         for key in sorted(all_delete):
             for ext in (".pkl", ".csv"):
                 p = out_dir / f"{key}{ext}"
@@ -549,7 +574,12 @@ def convert_mit(out_root: Path, target_cell: str = None, n_workers: int = 3,
 # ---------------------------------------------------------------------------
 
 def convert_hust_cell(pkl_path: Path, out_dir: Path, raw_out_dir: Path) -> dict:
-    """변환 후 stats dict 반환. 스킵 시 빈 dict."""
+    """HUST 셀 pkl 하나를 변환해 raw와 unified pkl을 저장하고 요약 dict를 돌려준다.
+
+    phase는 Status 컬럼이 있으면 그 문자열로, 없으면 전류 부호로 정한다. 용량은 원본의
+    사이클별 dq(mAh)를 Ah로 바꿔 쓴다. 온도는 30°C로 채운다. 사이클이 하나도 없으면
+    빈 dict를 돌려준다.
+    """
     with open(pkl_path, "rb") as f:
         raw = pickle.load(f)
 
@@ -572,7 +602,7 @@ def convert_hust_cell(pkl_path: Path, out_dir: Path, raw_out_dir: Path) -> dict:
         i_arr  = df_cyc["Current (mA)"].values.astype(float) / 1000.0 if "Current (mA)" in df_cyc.columns else np.zeros(len(df_cyc))
         cap_Ah = dq_map.get(cyc, np.nan) / 1000.0  # mAh → Ah
 
-        # "discharge"가 "charge"를 포함하므로 discharge 먼저 검사
+        # "discharge"라는 글자에 "charge"가 들어 있으므로 discharge를 먼저 검사한다.
         if "Status" in df_cyc.columns:
             phase = [
                 "discharge" if "discharge" in str(s).lower() else
@@ -600,7 +630,7 @@ def convert_hust_cell(pkl_path: Path, out_dir: Path, raw_out_dir: Path) -> dict:
 
     df = pd.concat(rows, ignore_index=True)
 
-    # ── raw 저장 (이상치 제거 없음, 누적 시간 미적용) ────────────────────────
+    # ── raw 저장 (이상치 제거 없음) ──────────────────────────────────────────
     save_cell(raw_out_dir, cell_id, {
         "cell_id":       cell_id,
         "dataset":       "HUST",
@@ -641,7 +671,10 @@ def convert_hust_cell(pkl_path: Path, out_dir: Path, raw_out_dir: Path) -> dict:
 
 
 def _mit_cell_worker(args):
-    """top-level 함수 — Windows ProcessPoolExecutor 필수."""
+    """MIT 셀 하나를 변환하는 병렬 작업 함수. ("ok", stats) 또는 ("err", 메시지)를 돌려준다.
+
+    Windows의 ProcessPoolExecutor가 pickle할 수 있도록 모듈 최상위에 둔다. 아래 워커도 같다.
+    """
     cell_key, cell_data, batch_num, out_dir_str, raw_out_dir_str, is_deleted, df_extra = args
     try:
         stats = _process_and_save_mit(cell_key, cell_data, batch_num,
@@ -653,7 +686,7 @@ def _mit_cell_worker(args):
 
 
 def _hust_worker(args):
-    """top-level 함수 — Windows ProcessPoolExecutor 필수."""
+    """HUST 셀 하나를 원본 pkl에서 변환하는 병렬 작업 함수."""
     pkl_path_str, out_dir_str, raw_out_dir_str = args
     try:
         stats = convert_hust_cell(Path(pkl_path_str), Path(out_dir_str), Path(raw_out_dir_str))
@@ -663,7 +696,10 @@ def _hust_worker(args):
 
 
 def _mit_cache_worker(args):
-    """top-level 함수 — _0_data_raw/MIT/ PKL → 이상치 제거 → _1_data_unified/MIT/ 저장."""
+    """캐시 모드 작업 함수. _0_data_raw/MIT/의 pkl을 정리해 _1_data_unified/MIT/에 저장한다.
+
+    불량 셀은 건너뛴다. raw pkl에 cycle_life가 없어 meta의 cycle_life_raw는 None이 된다.
+    """
     cell_key, out_dir_str, raw_out_dir_str, is_deleted = args
     try:
         if is_deleted:
@@ -717,7 +753,7 @@ def _mit_cache_worker(args):
 
 
 def _hust_cache_worker(args):
-    """top-level 함수 — _0_data_raw/HUST/ PKL → 이상치 제거 → _1_data_unified/HUST/ 저장."""
+    """캐시 모드 작업 함수. _0_data_raw/HUST/의 pkl을 정리해 _1_data_unified/HUST/에 저장한다."""
     cell_key, out_dir_str, raw_out_dir_str = args
     try:
         raw_pkl = Path(raw_out_dir_str) / f"{cell_key}.pkl"
@@ -768,7 +804,13 @@ def _hust_cache_worker(args):
 # ---------------------------------------------------------------------------
 
 def _run(args_list: list, worker_fn, desc: str, n_workers: int):
-    """순차 or 병렬 실행 → (records, error_count)."""
+    """worker_fn을 args_list의 각 항목에 돌린다. n_workers가 1 이하면 순차, 아니면 병렬이다.
+
+    worker_fn은 ("ok", payload) 또는 ("err", 메시지)를 돌려줘야 한다.
+
+    Returns:
+        (비어 있지 않은 payload 목록, 실패 수).
+    """
     records = []
     errors  = 0
 
@@ -800,6 +842,10 @@ def _run(args_list: list, worker_fn, desc: str, n_workers: int):
 
 def convert_hust(out_root: Path, target_cell: str = None, n_workers: int = 4,
                  no_cache: bool = False):
+    """HUST 셀 전부(또는 target_cell 하나)를 변환하고 요약 CSV를 docs/에 쓴다.
+
+    _0_data_raw/HUST/에 pkl이 있고 no_cache가 아니면 캐시 모드로 그 pkl만 다시 정리한다.
+    """
     out_dir     = out_root / "HUST"
     raw_out_dir = RAW_OUTPUT_ROOT / "HUST"
 
@@ -854,6 +900,7 @@ def convert_hust(out_root: Path, target_cell: str = None, n_workers: int = 4,
 # ---------------------------------------------------------------------------
 
 def main():
+    """--dataset에 해당하는 변환기를 차례로 돌리고 대표 셀 그림을 그린다."""
     parser = argparse.ArgumentParser(description="MIT/HUST/TJU/CALCE → 통일 포맷 변환 (병렬 지원)")
     parser.add_argument("--dataset",      default=P.ACTIVE_DATASET,
                         choices=["mit", "hust", "tju", "calce", "all"])
@@ -878,8 +925,8 @@ def main():
                      no_cache=args.no_cache)
 
     if args.dataset in ("tju", "all"):
-        # 지연 import — convert_tju.py가 이 모듈(convert_unified)의 공용 유틸을 최상위에서
-        # 가져다 쓰므로, 여기서 최상위 import하면 순환참조가 생긴다(2026-09-05).
+        # convert_tju와 convert_calce는 이 모듈의 공용 유틸을 최상위에서 import한다.
+        # 순환 import를 피하려고 여기서는 쓸 때 import한다.
         from convert_tju import convert_tju
         convert_tju(out_root, n_workers=args.workers)
 
@@ -898,11 +945,10 @@ def main():
 
 def _plot_sample_cells(out_dir: Path, mit_dir: Path, hust_dir: Path,
                         tju_dir: Path | None = None, calce_dir: Path | None = None) -> None:
-    """변환 완료 후 대표 셀(MIT b1c0, HUST 1-1, TJU/CALCE는 첫 셀) 시각화 → 1_convert/outputs/.
+    """데이터셋별 대표 셀의 전압·전류 프로파일과 용량 곡선을 out_dir에 그린다.
 
-    TJU/CALCE는 convert_tju.py/convert_calce.py(2026-09-05 추가)가 만드는 디렉터리라
-    폴더가 없을 수도 있다(해당 --dataset을 아직 안 돌린 경우) — 그런 경우는 조용히
-    건너뛴다(아래 samples 구성 루프의 existence 체크가 처리).
+    대표 셀은 MIT b1c0, HUST 1-1, TJU CY25-05_1-#1, CALCE CS2_8이다. 그 pkl이 없으면
+    폴더의 첫 pkl을 쓴다. 아직 변환하지 않아 폴더가 없는 데이터셋은 건너뛴다.
     """
     try:
         import matplotlib
@@ -957,7 +1003,7 @@ def _plot_sample_cells(out_dir: Path, mit_dir: Path, hust_dir: Path,
         n       = len(cycles)
         norm    = mcolors.Normalize(vmin=0, vmax=max(n - 1, 1))
 
-        # 대표 사이클 5개 균등 선택
+        # 처음부터 끝까지 고른 간격으로 사이클을 최대 5개 고른다.
         n_show = min(5, n)
         rep    = [cycles[i] for i in np.linspace(0, n - 1, n_show, dtype=int)]
 

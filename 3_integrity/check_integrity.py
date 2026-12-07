@@ -1,26 +1,31 @@
-"""
-check_integrity.py
+"""Step 3: Step 2가 만든 _4_data_hi/clean/{MIT,HUST,TJU,CALCE}/의 셀 pkl을 모두 검사한다.
 
-_4_data_hi/clean/MIT/, _4_data_hi/clean/HUST/ 전체 pkl 무결성 검사.
+문제는 ERROR(형식이 깨짐)와 WARN(값이 의심스러움)으로 나눠 기록한다. 데이터는 고치지 않는다.
 
 검사 항목:
+  [데이터셋 수준]
+    파일 수가 기대값(MIT 123, HUST 77, TJU 55, CALCE 16)과 같은지 (WARN)
+
   [셀 수준]
-    1. pkl 로드 가능 여부
-    2. 스키마 컬럼 존재
-       [cell_id, cycle, segment_id, time_s, voltage_V, current_A, capacity_Ah]
-    3. cell_id 컬럼 값이 파일명과 일치
-    4. segment_id 유효성 (사이클마다 0에서 시작, 단조 비감소)
-    5. capacity_Ah 유효성 (사이클별 최댓값 기준)
-    6. NaN 비율
-    7. meta.n_cycles vs 실제 cycle 수 일치
+    0. pkl을 읽을 수 있고 cycles DataFrame이 있는지 (ERROR)
+    1. 컬럼 cell_id, cycle, segment_id, time_s, voltage_V, current_A, capacity_Ah가 있는지 (ERROR)
+    2. cell_id 컬럼 값이 파일명과 같은지 (ERROR)
+    3. segment_id가 사이클마다 0에서 시작하는지 (ERROR), 줄어드는 곳이 없는지 (WARN)
+    4. capacity_Ah가 전부 NaN이 아닌지 (ERROR), 뒤쪽 1/4 평균이 앞쪽 1/4 평균보다 5% 넘게
+       크지 않은지 (WARN). 사이클별 최댓값으로 본다.
+    5. NaN이 50%를 넘는 컬럼이 없는지 (WARN)
+    6. meta.n_cycles가 실제 사이클 수와 같은지 (WARN)
 
   [사이클 수준]
-    8.  전압 범위 이상 (V < 1.5V 또는 V > 4.5V)
-    9.  time_s 단조 증가 위반
+    7. 전압이 1.5V~4.5V 안에 있는지 (WARN)
+    8. time_s가 뒤로 가지 않는지 (WARN)
 
 출력:
-  3_integrity/outputs/integrity_report.csv   — 셀 요약 통계
-  3_integrity/outputs/integrity_issues.csv   — 셀·사이클별 이상 목록
+  3_integrity/outputs/integrity_report.csv   셀별 요약 통계
+  3_integrity/outputs/integrity_issues.csv   셀·사이클별 문제 목록(문제가 없으면 만들지 않는다)
+
+사용:
+  python 3_integrity/check_integrity.py --workers 4
 """
 
 import pickle
@@ -33,27 +38,33 @@ import pandas as pd
 from tqdm.auto import tqdm
 
 from data_directories import DATA_4_HI_ROOT  # pip install -e . 로 import 가능
-import parameters as P  # noqa: E402 — 실행 환경 단일 소스
+import parameters as P  # noqa: E402 — 워커 수의 기본값
 MIT_DIR   = DATA_4_HI_ROOT / "clean" / "MIT"
 HUST_DIR  = DATA_4_HI_ROOT / "clean" / "HUST"
-TJU_DIR   = DATA_4_HI_ROOT / "clean" / "TJU"     # 2026-09-05 추가
-CALCE_DIR = DATA_4_HI_ROOT / "clean" / "CALCE"   # 2026-09-05 추가
+TJU_DIR   = DATA_4_HI_ROOT / "clean" / "TJU"
+CALCE_DIR = DATA_4_HI_ROOT / "clean" / "CALCE"
 OUT_DIR  = Path(__file__).resolve().parent / "outputs"
 
 EXPECTED_COLS = {"cell_id", "cycle", "segment_id", "time_s",
                  "voltage_V", "current_A", "capacity_Ah"}
 
-V_MIN, V_MAX = 1.5, 4.5
+V_MIN, V_MAX = 1.5, 4.5   # 이 범위를 벗어난 전압은 측정 이상으로 본다
 
 
 # ── 셀 단위 검사 ──────────────────────────────────────────────────────────────
 
 def check_cell(pkl_path: Path) -> tuple:
-    """Returns (record_dict, issues_list). 이상 없으면 issues_list=[]."""
+    """셀 pkl 하나를 검사한다.
+
+    Returns:
+        (요약 dict, 문제 dict 목록). 문제가 없으면 목록이 비어 있다. pkl을 읽지 못하거나
+        cycles DataFrame이 없으면 요약 dict가 비어 있다.
+    """
     cell_id = pkl_path.stem
     issues  = []
 
     def _flag(severity, criterion, detail, cycle=None, dataset=""):
+        """문제 하나를 issues에 더한다."""
         issues.append({
             "severity":  severity,
             "dataset":   dataset,
@@ -112,6 +123,7 @@ def check_cell(pkl_path: Path) -> tuple:
     if len(valid_caps) == 0:
         _flag("ERROR", "no_capacity", "capacity_Ah 전체 NaN", dataset=dataset)
     elif len(valid_caps) > 10:
+        # 용량은 열화로 줄어야 한다. 뒤쪽 1/4 평균이 앞쪽 1/4 평균보다 5% 넘게 크면 알린다.
         first_q = valid_caps.iloc[:len(valid_caps) // 4].mean()
         last_q  = valid_caps.iloc[-len(valid_caps) // 4:].mean()
         if last_q > first_q * 1.05:
@@ -172,6 +184,7 @@ def check_cell(pkl_path: Path) -> tuple:
 # ── top-level worker (Windows ProcessPoolExecutor 호환) ──────────────────────
 
 def _check_worker(pkl_path_str: str) -> tuple:
+    """check_cell을 감싼 병렬 작업 함수. ("ok", (요약, 문제 목록)) 또는 ("err", 메시지)."""
     try:
         record, issues = check_cell(Path(pkl_path_str))
         return ("ok", (record, issues))
@@ -183,7 +196,15 @@ def _check_worker(pkl_path_str: str) -> tuple:
 
 def run_check(pkl_dir: Path, expected: int, label: str,
               n_workers: int = 1) -> tuple:
-    """Returns (report_df, issues_list)."""
+    """폴더의 모든 셀 pkl을 검사하고 요약을 콘솔에 찍는다.
+
+    Args:
+        expected: 기대하는 파일 수. 다르면 file_count_mismatch 경고를 더한다.
+        label: 데이터셋 이름. 진행 표시와 경고에 쓴다.
+
+    Returns:
+        (셀별 요약 DataFrame, 문제 dict 목록).
+    """
     files = sorted(pkl_dir.glob("*.pkl"))
     n = len(files)
     print(f"\n{'='*60}")
@@ -244,6 +265,7 @@ if __name__ == "__main__":
                              f"{min(P.ACTIVE_WORKERS, os.cpu_count() or 1)})")
     args = parser.parse_args()
 
+    # 둘째 인자는 데이터셋별로 기대하는 셀 수다.
     df_mit,   issues_mit   = run_check(MIT_DIR,    123, "MIT",   args.workers)
     df_hust,  issues_hust  = run_check(HUST_DIR,    77, "HUST",  args.workers)
     df_tju,   issues_tju   = run_check(TJU_DIR,     55, "TJU",   args.workers)

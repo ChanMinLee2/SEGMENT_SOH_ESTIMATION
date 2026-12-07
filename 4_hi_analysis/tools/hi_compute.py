@@ -1,22 +1,18 @@
-"""hi_compute.py — HI computation registry (single source, individual functions).
+"""HI 계산식 모음. HI 하나가 함수 하나다.
 
-Every HI is an individual ``@hi`` function taking a ``W`` (the window + its cached
-shared terms). Add ``@hi def my_feature(w): ...`` and it joins automatically —
-registered, computed, cost-measured, and picked up by the model (n_hi from the data).
+각 HI는 ``@hi``로 등록한 함수이고 세그먼트 하나를 담은 ``W``를 받아 float를 돌려준다.
+함수 이름이 곧 HI 이름이다. ``@hi def my_feature(w): ...``를 추가하면 등록된다.
+이름은 hi_schema.py의 키(stat_v_mean_cw, diff_v_trend_slope 등)와 같아야 한다. 저장된 pkl과
+모델 체크포인트가 이 이름을 쓴다.
 
-Shared heavy intermediates are cached ONCE per window on ``W`` (``W.vq`` = V-Q curve,
-``W.ica`` = dQ/dV curve, ``W.q_rel``, ``W.t_norm``) so splitting into per-HI functions
-costs no recomputation. This module is self-contained; hi_correlation.py's segment
-analysis imports ``_seg_stat/_seg_diff/_seg_lfp`` adapters from here — single source.
+여러 HI가 같이 쓰는 무거운 중간 결과(``W.vq`` V-Q 곡선, ``W.ica`` dQ/dV 곡선, ``W.q_rel``,
+``W.t_norm``)는 ``W``에 한 번만 계산해 둔다.
 
-Groups: stat (20) + diff (20) + lfp (20) + morph (6) = 66.
-Morph = DTW/Fréchet of the window's V-t/V-Q/V-E shape vs the cell's fresh-state (BOL)
-curve (factory data, not a leak). hi_correlation.py computes these itself with its own
-batched `_dtw_batch()` (not via this module — see `_curve_buf` in `_extract_one_cell`),
-since the real extraction scale needs the vectorized version, not a per-sample one.
-
-HI names match the existing hi_schema.py keys (stat_v_mean_cw, diff_v_trend_slope, …)
-for backward compatibility with saved PKL files and model checkpoints.
+그룹은 stat 20개, diff 20개, lfp 20개, morph 6개로 모두 66개다. 계산할 수 없는 HI는 NaN이다.
+logics.py는 ``_seg_stat``, ``_seg_diff``, ``_seg_lfp``로 앞의 60개를 계산한다.
+morph는 세그먼트의 V-t, V-Q, V-E 곡선과 그 셀의 BOL 곡선 사이의 DTW, Fréchet 거리다.
+여기서는 곡선(``_seg_morph_curves``)만 만든다. 거리는 logics.py가 ``_dtw_batch``로 셀 단위로
+묶어 계산한다. 이 파일의 ``_dtw_distance``, ``_frechet_distance``는 곡선 한 쌍용이다.
 """
 
 from __future__ import annotations
@@ -30,18 +26,26 @@ if not hasattr(np, "trapezoid"):        # numpy<2.0 호환
     np.trapezoid = np.trapz
 
 # ── 상수 ──────────────────────────────────────────────────────────────────────
-THETA_FLAT  = 0.25    # V/Ah — LFP 플래토 판별 임계값 (|dV/dQ| < θ_flat)
+THETA_FLAT  = 0.25    # 플래토 판별 임계값 [V/Ah]. |dV/dQ|가 이보다 작은 빈이 플래토다
 _MORPH_GRID = 50      # morph 곡선 보간 그리드 해상도
-_DTW_BAND   = 5       # Sakoe-Chiba 밴드
+_DTW_BAND   = 5       # Sakoe-Chiba 밴드 폭
 MORPH_KEYS  = ["vt_dtw", "vq_dtw", "ve_dtw", "vt_frec", "vq_frec", "ve_frec"]
 
-_HI: dict = {}        # ordered registry: name → function (definition order)
+_HI: dict = {}        # 등록부. HI 이름 → 함수, 정의한 순서대로
 
 
 # ── 공유 곡선 헬퍼 ─────────────────────────────────────────────────────────────
 
 def _build_vq_curve(vs, ims, dts, n_bins=None):
-    """Q-빈 V-Q 곡선 + dV/dQ 스무딩 (SG window=15). Returns (qm, v_sm, dvdq_sm, q_tot)."""
+    """전하량을 균등한 빈으로 나눠 V-Q 곡선과 dV/dQ를 만든다.
+
+    빈마다 전압을 평균하고, 빈 곳은 보간한 뒤 Savitzky-Golay로 스무딩한다(창 최대 15).
+    dV/dQ는 스무딩한 전압의 기울기다. 빈 수는 n_bins가 None이면 점 수의 1/3을 8~30으로 자른다.
+
+    Returns:
+        (qm, v_sm, dvdq_sm, q_tot). qm은 빈 중심 전하량, q_tot은 세그먼트 전하량(Ah)이다.
+        전하량이 0.005 Ah 미만이거나 점이 6개 미만이면 배열이 모두 NaN이다.
+    """
     q_rel = np.cumsum(ims * dts) / 3600.0
     q_tot = float(q_rel[-1]) if len(q_rel) > 0 else 0.0
     n = len(vs)
@@ -73,7 +77,12 @@ def _build_vq_curve(vs, ims, dts, n_bins=None):
 
 
 def _build_ica_seg(vs, ims, dts):
-    """V-빈 dQ/dV 곡선 (ICA) 스무딩. Returns (vmids, dqdv_sm)."""
+    """전압을 균등한 빈으로 나눠 dQ/dV(ICA) 곡선을 만들고 스무딩한다.
+
+    Returns:
+        (vmids, dqdv_sm). vmids는 빈 중심 전압이다. 전압 범위가 0.01 V 미만이거나 점이 6개
+        미만이면 둘 다 빈 배열이다.
+    """
     vr = float(vs.max() - vs.min()) if len(vs) > 1 else 0.0
     if vr < 0.01 or len(vs) < 6:
         return np.array([]), np.array([])
@@ -98,7 +107,10 @@ def _build_ica_seg(vs, ims, dts):
 
 
 def _peak_fwhm_asym(arr, pk_idx, x_arr):
-    """ICA 피크의 FWHM 과 비대칭도 (left_hw / right_hw). Returns (fwhm, asym)."""
+    """피크의 반치폭(FWHM)과 비대칭도(왼쪽 반폭 / 오른쪽 반폭)를 (fwhm, asym)으로 돌려준다.
+
+    피크 높이가 0 이하이거나 한쪽에서 반높이 지점을 찾지 못하면 (NaN, NaN)이다.
+    """
     h = float(arr[pk_idx])
     if h <= 0:
         return np.nan, np.nan
@@ -125,7 +137,12 @@ def _peak_fwhm_asym(arr, pk_idx, x_arr):
 
 
 def _seg_morph_curves(vs, ims, dts):
-    """세그먼트 → (V-t, V-Q, V-E) 3곡선을 [0,1] 정규화 그리드로 보간. Returns (vt, vq, ve)."""
+    """세그먼트의 V-t, V-Q, V-E 곡선을 [0,1]로 정규화한 그리드(_MORPH_GRID점)에 보간한다.
+
+    Returns:
+        (vt, vq, ve). 가로축은 각각 누적 시간, 누적 전하량, 누적 에너지를 끝값으로 나눈 것이다.
+        끝값이 너무 작은 곡선은 None이다. 점이 6개 미만이면 셋 다 None이다.
+    """
     if len(vs) < 6:
         return None, None, None
     t_cum = np.cumsum(dts)
@@ -143,7 +160,7 @@ def _seg_morph_curves(vs, ims, dts):
 
 
 def _dtw_distance(a, b):
-    """Sakoe-Chiba banded DTW (정규화: / n)."""
+    """길이가 같은 두 곡선의 Sakoe-Chiba 밴드 DTW 거리. 경로 비용을 길이 n으로 나눈다."""
     n = len(a)
     d = np.abs(a[:, None] - b[None, :])
     dtw = np.full((n, n), np.inf)
@@ -164,20 +181,33 @@ def _dtw_distance(a, b):
 
 
 def _frechet_distance(a, b):
-    """이산 Fréchet 거리 — 고정 x-그리드 1D 곡선에서는 max|a-b| 와 동치."""
+    """이산 Fréchet 거리. 같은 x 그리드 위의 두 곡선에서는 max|a-b|로 계산한다."""
     return float(np.max(np.abs(a - b)))
 
 
 # ── @hi 등록 데코레이터 + W 창 객체 ──────────────────────────────────────────
 
 def hi(fn):
-    """Register an HI. Function name = HI name. Takes a W, returns a float."""
+    """HI 함수를 등록하는 데코레이터. 함수 이름이 HI 이름이 된다."""
     _HI[fn.__name__] = fn
     return fn
 
 
 class W:
-    """A window's raw rows + lazily-cached shared intermediates (computed once)."""
+    """세그먼트 하나의 원시 배열과, 처음 쓸 때 한 번만 계산하는 공유 중간 결과.
+
+    Attributes:
+        v: 전압 배열.
+        ai: |전류|.
+        dt: 샘플 간격(초). 음수는 0으로 자른다.
+        q: 누적 전하량(Ah).
+        q_rel: 세그먼트 시작을 0으로 둔 누적 전하량.
+        dQ: q의 마지막 값.
+        vrange: 전압 최대 - 최소.
+        t_norm: 0~1로 정규화한 경과 시간. 총 시간이 0이면 None.
+        vq: _build_vq_curve의 결과 (qm, v_sm, dvdq_sm, q_tot).
+        ica: _build_ica_seg의 결과 (vmids, dqdv_sm).
+    """
 
     def __init__(self, v, i, t):
         self.v = np.asarray(v, float)
@@ -225,8 +255,10 @@ class W:
 
     @classmethod
     def from_segment(cls, vs, ims, dts, qcs):
-        """Build a W from pre-computed segment arrays (hi_correlation's segment analysis):
-        injects the provided |i|, dt, cumulative-q directly — bypasses cached_property."""
+        """이미 계산된 세그먼트 배열(전압, |전류|, dt, 누적 전하량)로 W를 만든다.
+
+        받은 값을 ai, dt, q, q_rel에 그대로 넣어 다시 계산하지 않게 한다. i와 t는 None이다.
+        """
         w = cls.__new__(cls)
         w.v = np.asarray(vs, float)
         w.i = None
@@ -243,25 +275,29 @@ class W:
 
 @hi
 def stat_v_mean_cw(w):
-    """S01 전하 가중 평균 전압 Σ(V·|I|·dt)/Σ(|I|·dt)."""
+    """S01 전하 가중 평균 전압 Σ(V·|I|·dt)/Σ(|I|·dt). 분모가 0에 가까우면 단순 평균."""
     if len(w.v) < 5: return np.nan
     den = float(np.sum(w.ai * w.dt))
     return float(np.sum(w.v * w.ai * w.dt)) / den if den > 1e-9 else float(np.mean(w.v))
 
 @hi
 def stat_v_std(w):
+    """S02 전압의 표준편차."""
     return float(np.std(w.v)) if len(w.v) >= 5 else np.nan
 
 @hi
 def stat_v_skew(w):
+    """S03 전압 분포의 왜도."""
     return float(sp_skew(w.v)) if len(w.v) >= 5 else np.nan
 
 @hi
 def stat_v_kurt(w):
+    """S04 전압 분포의 초과 첨도(정규분포가 0)."""
     return float(sp_kurtosis(w.v)) if len(w.v) >= 5 else np.nan
 
 @hi
 def stat_v_ent(w):
+    """S05 전압 히스토그램(20빈)의 섀넌 엔트로피 -Σ p·ln p."""
     if len(w.v) < 5: return np.nan
     cnt = np.histogram(w.v, bins=20)[0].astype(float)
     tot = cnt.sum()
@@ -271,18 +307,22 @@ def stat_v_ent(w):
 
 @hi
 def stat_i_mean(w):
+    """S06 |I|의 평균."""
     return float(np.mean(w.ai)) if len(w.v) >= 5 else np.nan
 
 @hi
 def stat_i_std(w):
+    """S07 |I|의 표준편차."""
     return float(np.std(w.ai)) if len(w.v) >= 5 else np.nan
 
 @hi
 def stat_v_med(w):
+    """S08 전압의 중앙값."""
     return float(np.median(w.v)) if len(w.v) >= 5 else np.nan
 
 @hi
 def stat_corr_qi(w):
+    """S09 누적 전하량과 |I|의 피어슨 상관."""
     if len(w.v) < 5: return np.nan
     if np.std(w.q_rel) > 1e-9 and np.std(w.ai) > 1e-9:
         return float(np.corrcoef(w.q_rel, w.ai)[0, 1])
@@ -290,6 +330,7 @@ def stat_corr_qi(w):
 
 @hi
 def stat_corr_vi(w):
+    """S10 전압과 |I|의 피어슨 상관."""
     if len(w.v) < 5: return np.nan
     if np.std(w.v) > 1e-6 and np.std(w.ai) > 1e-9:
         return float(np.corrcoef(w.v, w.ai)[0, 1])
@@ -297,31 +338,37 @@ def stat_corr_vi(w):
 
 @hi
 def stat_q_abs(w):
+    """S11 세그먼트 전하량 Σ(|I|·dt)/3600 [Ah]."""
     return float(np.sum(w.ai * w.dt) / 3600.0) if len(w.v) >= 5 else np.nan
 
 @hi
 def stat_energy_seg(w):
+    """S12 세그먼트 에너지 Σ(V·|I|·dt)/3600 [Wh]."""
     return float(np.sum(w.v * w.ai * w.dt) / 3600.0) if len(w.v) >= 5 else np.nan
 
 @hi
 def stat_v_iqr(w):
+    """S13 전압의 사분위 범위(75번째 - 25번째 백분위수)."""
     return float(np.percentile(w.v, 75) - np.percentile(w.v, 25)) if len(w.v) >= 5 else np.nan
 
 @hi
 def stat_v_range(w):
+    """S14 전압 범위 Vmax - Vmin."""
     return float(w.v.max() - w.v.min()) if len(w.v) >= 5 else np.nan
 
 @hi
 def stat_v_p10(w):
+    """S15 전압의 10번째 백분위수."""
     return float(np.percentile(w.v, 10)) if len(w.v) >= 5 else np.nan
 
 @hi
 def stat_v_p90(w):
+    """S16 전압의 90번째 백분위수."""
     return float(np.percentile(w.v, 90)) if len(w.v) >= 5 else np.nan
 
 @hi
 def stat_v_samp_ent(w):
-    """S17 샘플 엔트로피 (O(n²) — 비용 큼)."""
+    """S17 전압의 샘플 엔트로피(m=2, r=0.2σ). O(n²)이라 점이 200개를 넘으면 솎아서 계산한다."""
     v = w.v; n = len(v)
     if n < 10: return np.nan
     r_tol = 0.2 * float(np.std(v))
@@ -339,17 +386,20 @@ def stat_v_samp_ent(w):
 
 @hi
 def stat_corr_vt(w):
+    """S18 전압과 정규화 시간의 피어슨 상관."""
     if len(w.v) < 5 or w.t_norm is None or np.std(w.v) <= 1e-6: return np.nan
     return float(np.corrcoef(w.v, w.t_norm)[0, 1])
 
 @hi
 def stat_i_q_slope(w):
+    """S19 |I|를 누적 전하량에 선형 회귀한 기울기."""
     if len(w.v) < 5 or np.std(w.q_rel) <= 1e-9: return np.nan
     A = np.column_stack([w.q_rel, np.ones(len(w.v))])
     return float(np.linalg.lstsq(A, w.ai, rcond=None)[0][0])
 
 @hi
 def stat_v_detrended_std(w):
+    """S20 전압에서 시간에 대한 선형 추세를 뺀 잔차의 표준편차."""
     if len(w.v) < 5 or w.t_norm is None: return np.nan
     A = np.column_stack([w.t_norm, np.ones(len(w.v))])
     coef = np.linalg.lstsq(A, w.v, rcond=None)[0]
@@ -357,10 +407,14 @@ def stat_v_detrended_std(w):
 
 
 # ═══════════════════════════ B. diff (미분) — 20 ═══════════════════════════
-# 공유: w.vq = (qm, v_sm, dvdq_sm, q_tot) / w.ica = (vmids, dqdv_sm)
+# 공유 곡선: w.vq = (qm, v_sm, dvdq_sm, q_tot), w.ica = (vmids, dqdv_sm).
+# 아래에서 dV/dQ와 dQ/dV는 모두 빈으로 묶어 스무딩한 곡선이다.
 
 def _vd(w):
-    """유효 dV/dQ 값 (q_tot>0.005 & finite, len>=3) 또는 None."""
+    """dV/dQ 계열 HI의 공통 입력 (qm, dvdq_sm, 유한값 마스크, 유한한 dV/dQ 값)을 돌려준다.
+
+    점이 6개 미만이거나 전하량이 0.005 Ah 이하이거나 유한한 값이 3개 미만이면 None이다.
+    """
     qm, v_sm, dvdq_sm, q_tot = w.vq
     if len(w.v) < 6 or q_tot <= 0.005 or not np.any(np.isfinite(dvdq_sm)):
         return None
@@ -369,22 +423,27 @@ def _vd(w):
 
 @hi
 def diff_dvdq_mean(w):
+    """D01 dV/dQ의 평균."""
     r = _vd(w); return float(np.mean(r[3])) if r else np.nan
 
 @hi
 def diff_dvdq_std(w):
+    """D02 dV/dQ의 표준편차."""
     r = _vd(w); return float(np.std(r[3])) if r else np.nan
 
 @hi
 def diff_dvdq_max_abs(w):
+    """D03 |dV/dQ|의 최댓값."""
     r = _vd(w); return float(np.max(np.abs(r[3]))) if r else np.nan
 
 @hi
 def diff_dvdq_min(w):
+    """D04 dV/dQ의 최솟값(부호 포함)."""
     r = _vd(w); return float(np.min(r[3])) if r else np.nan
 
 @hi
 def diff_dvdq_area(w):
+    """D05 ∫|dV/dQ| dQ(사다리꼴 적분)."""
     r = _vd(w)
     if not r: return np.nan
     qm, dvdq_sm, fin, _ = r
@@ -392,6 +451,7 @@ def diff_dvdq_area(w):
 
 @hi
 def diff_dqdv_peak_h(w):
+    """D06 ICA 피크 높이. dQ/dV의 최댓값이고 양수가 아니면 NaN."""
     vmids, dqdv_sm = w.ica
     if len(vmids) < 4: return np.nan
     pk = int(np.argmax(dqdv_sm))
@@ -399,6 +459,7 @@ def diff_dqdv_peak_h(w):
 
 @hi
 def diff_dqdv_peak_v(w):
+    """D07 ICA 피크가 있는 전압."""
     vmids, dqdv_sm = w.ica
     if len(vmids) < 4: return np.nan
     pk = int(np.argmax(dqdv_sm))
@@ -406,6 +467,7 @@ def diff_dqdv_peak_v(w):
 
 @hi
 def diff_dqdv_peak_w(w):
+    """D08 ICA 피크의 반치폭(FWHM) [V]."""
     vmids, dqdv_sm = w.ica
     if len(vmids) < 4: return np.nan
     pk = int(np.argmax(dqdv_sm))
@@ -414,17 +476,19 @@ def diff_dqdv_peak_w(w):
 
 @hi
 def diff_dqdv_area(w):
+    """D09 ∫max(dQ/dV, 0) dV. ICA 곡선 아래 면적이다."""
     vmids, dqdv_sm = w.ica
     return float(np.trapezoid(np.maximum(dqdv_sm, 0), vmids)) if len(vmids) >= 4 else np.nan
 
 @hi
 def diff_v_trend_slope(w):
-    """D10 구간 시작→끝 선형 기울기 ΔV/Δt_total [V/s]."""
+    """D10 세그먼트 처음과 끝 전압의 차를 총 시간으로 나눈 기울기 [V/s]."""
     dt_tot = float(np.sum(w.dt))
     return float(w.v[-1] - w.v[0]) / dt_tot if (len(w.v) >= 6 and dt_tot >= 1.0) else np.nan
 
 @hi
 def diff_dqdv_peak_asym(w):
+    """D11 ICA 피크의 비대칭도. 왼쪽 반폭 / 오른쪽 반폭."""
     vmids, dqdv_sm = w.ica
     if len(vmids) < 4: return np.nan
     pk = int(np.argmax(dqdv_sm))
@@ -433,6 +497,7 @@ def diff_dqdv_peak_asym(w):
 
 @hi
 def diff_d2vdq2_rms(w):
+    """D12 d²V/dQ²의 RMS."""
     r = _vd(w)
     if not r: return np.nan
     qm, dvdq_sm, _, _ = r
@@ -442,10 +507,12 @@ def diff_d2vdq2_rms(w):
 
 @hi
 def diff_dvdq_skew(w):
+    """D13 dV/dQ 분포의 왜도."""
     r = _vd(w); return float(sp_skew(r[3])) if r else np.nan
 
 @hi
 def diff_dvdq_ent(w):
+    """D14 |dV/dQ| 히스토그램(10빈)의 섀넌 엔트로피."""
     r = _vd(w)
     if not r: return np.nan
     cnt = np.histogram(np.abs(r[3]), bins=10)[0].astype(float); tot = cnt.sum()
@@ -455,18 +522,25 @@ def diff_dvdq_ent(w):
 
 @hi
 def diff_dv_di_seg(w):
-    """D15 |ΔV/ΔI| 동적 저항. CC 구간(ΔI≈0) → 0.0 폴백."""
+    """D15 동적 저항. 전류가 변한 인접 샘플 쌍의 |ΔV/ΔI| 평균이다.
+
+    |ΔI| > 0.01 A이고 간격이 2초 미만인 쌍만 쓴다. 그런 쌍이 없으면(CC 구간) 0.0이다.
+    """
     if len(w.v) < 6: return np.nan
     dv = np.diff(w.v); di = np.diff(w.ai); dta = w.dt[1:]
     valid = (np.abs(di) > 0.01) & (dta < 2.0) & (dta > 0)
     if valid.sum() == 0:
-        return 0.0   # CC 구간 폴백
+        return 0.0   # CC 구간
     r = np.abs(dv[valid] / di[valid]); r = r[r < 1000.0]
     return float(np.mean(r)) if len(r) > 0 else np.nan
 
 
 def _dqdv_valley(w):
-    """D16–D17: ICA valley (피크 대비 ≤20%). (h, v) 또는 (nan, nan)."""
+    """D16, D17의 공통 계산. ICA 밸리의 (높이, 전압)을 돌려준다.
+
+    피크 양쪽에서 dQ/dV가 가장 낮은 점을 찾고, 피크 높이의 20% 이하인 것만 밸리로 본다.
+    양쪽 다 밸리면 피크에서 전압이 더 먼 쪽을 고른다. 없으면 (NaN, NaN)이다.
+    """
     vmids, dqdv_sm = w.ica
     if len(vmids) < 6: return np.nan, np.nan
     pk = int(np.argmax(dqdv_sm)); pkh = float(dqdv_sm[pk])
@@ -487,19 +561,19 @@ def _dqdv_valley(w):
 
 @hi
 def diff_dqdv_valley_h(w):
-    """D16 ICA valley height. 밸리 미발견 시 0.0 폴백."""
+    """D16 ICA 밸리의 dQ/dV 값. 밸리가 없으면 0.0."""
     h, _ = _dqdv_valley(w)
     return h if not np.isnan(h) else 0.0
 
 @hi
 def diff_dqdv_valley_v(w):
-    """D17 ICA valley voltage. 밸리 미발견 시 0.0 폴백."""
+    """D17 ICA 밸리의 전압. 밸리가 없으면 0.0."""
     _, v = _dqdv_valley(w)
     return v if not np.isnan(v) else 0.0
 
 @hi
 def diff_dvdq_peak_q(w):
-    """D18 max|dV/dQ| Q 위치, q_tot으로 정규화."""
+    """D18 |dV/dQ|가 가장 큰 지점의 위치. 세그먼트 전하량에 대한 비율이다."""
     qm, v_sm, dvdq_sm, q_tot = w.vq
     fin = np.isfinite(dvdq_sm)
     if len(w.v) < 6 or q_tot <= 0.005 or fin.sum() < 3: return np.nan
@@ -507,7 +581,7 @@ def diff_dvdq_peak_q(w):
 
 @hi
 def diff_dvdq_flat_q(w):
-    """D19 min|dV/dQ| Q 위치 (평탄점), q_tot으로 정규화."""
+    """D19 |dV/dQ|가 가장 작은 지점(평탄점)의 위치. 세그먼트 전하량에 대한 비율이다."""
     qm, v_sm, dvdq_sm, q_tot = w.vq
     fin = np.isfinite(dvdq_sm)
     if len(w.v) < 6 or q_tot <= 0.005 or fin.sum() < 3: return np.nan
@@ -515,6 +589,7 @@ def diff_dvdq_flat_q(w):
 
 @hi
 def diff_dqdv_area_asym(w):
+    """D20 ICA 면적 비대칭. 피크 왼쪽 면적 / 오른쪽 면적."""
     vmids, dqdv_sm = w.ica
     if len(vmids) < 4: return np.nan
     pk = int(np.argmax(dqdv_sm))
@@ -527,7 +602,13 @@ def diff_dqdv_area_asym(w):
 # ═══════════════════════════ C. lfp (LFP 특징) — 20 ═══════════════════════════
 
 def _plateau(w):
-    """공유: (qm, v_sm, dvdq_sm, q_tot, fin_b, plt_mask, dq_b, n_b) 또는 None."""
+    """LFP 계열 HI의 공통 입력을 돌려준다.
+
+    Returns:
+        (qm, v_sm, dvdq_sm, q_tot, fin_b, plt_mask, dq_b, n_b). fin_b는 값이 유한한 빈,
+        plt_mask는 그중 |dV/dQ| < THETA_FLAT인 플래토 빈, dq_b는 빈 폭, n_b는 빈 수다.
+        점이 6개 미만이거나 전하량이 0.005 Ah 미만이면 None이다.
+    """
     if len(w.v) < 6: return None
     qm, v_sm, dvdq_sm, q_tot = w.vq
     if q_tot < 0.005: return None
@@ -538,6 +619,7 @@ def _plateau(w):
 
 @hi
 def lfp_plateau_frac(w):
+    """L01 전체 빈 중 플래토 빈의 비율."""
     p = _plateau(w)
     if p is None: return np.nan
     *_, plt_mask, dq_b, n_b = p
@@ -545,6 +627,7 @@ def lfp_plateau_frac(w):
 
 @hi
 def lfp_plateau_v_mean(w):
+    """L02 플래토 빈의 평균 전압. 플래토 빈이 너무 적으면 NaN."""
     p = _plateau(w)
     if p is None: return np.nan
     qm, v_sm, dvdq_sm, q_tot, fin_b, plt_mask, dq_b, n_b = p
@@ -553,6 +636,7 @@ def lfp_plateau_v_mean(w):
 
 @hi
 def lfp_plateau_v_std(w):
+    """L03 플래토 빈 전압의 표준편차."""
     p = _plateau(w)
     if p is None: return np.nan
     qm, v_sm, dvdq_sm, q_tot, fin_b, plt_mask, dq_b, n_b = p
@@ -561,7 +645,7 @@ def lfp_plateau_v_std(w):
 
 @hi
 def lfp_plateau_dvdq_std(w):
-    """L04 플래토 구간 dV/dQ 표준편차 (히스테리시스·불균일도 지표)."""
+    """L04 플래토 빈 dV/dQ의 표준편차. 히스테리시스와 불균일도의 지표다."""
     p = _plateau(w)
     if p is None: return np.nan
     qm, v_sm, dvdq_sm, q_tot, fin_b, plt_mask, dq_b, n_b = p
@@ -572,6 +656,7 @@ def lfp_plateau_dvdq_std(w):
 
 @hi
 def lfp_nonlin_idx(w):
+    """L05 비선형 지수. V-Q 곡선이 양 끝을 이은 직선에서 벗어난 RMS를 전압 범위로 나눈다."""
     p = _plateau(w)
     if p is None: return np.nan
     qm, v_sm, dvdq_sm, q_tot, fin_b, plt_mask, dq_b, n_b = p
@@ -583,7 +668,7 @@ def lfp_nonlin_idx(w):
 
 @hi
 def lfp_v_dev_mid(w):
-    """L06 V(q_mid) - V_linear(q_mid) 중간점 전압 편차."""
+    """L06 전하량 중간점에서 V-Q 곡선과 양 끝을 이은 직선의 전압 차."""
     p = _plateau(w)
     if p is None: return np.nan
     qm, v_sm, dvdq_sm, q_tot, fin_b, plt_mask, dq_b, n_b = p
@@ -595,6 +680,7 @@ def lfp_v_dev_mid(w):
 
 @hi
 def lfp_v_flatness(w):
+    """L07 평탄도 1 - σ(V)/(Vmax - Vmin)."""
     if len(w.v) < 6: return np.nan
     if w.vq[3] < 0.005: return np.nan
     v_rng_raw = float(w.v.max() - w.v.min())
@@ -602,6 +688,7 @@ def lfp_v_flatness(w):
 
 @hi
 def lfp_delta_v_rms(w):
+    """L08 인접 샘플 전압 차의 RMS. 간격이 1초 이상인 샘플만 쓴다."""
     if len(w.v) < 6 or w.vq[3] < 0.005 or len(w.v) <= 1: return np.nan
     slow = w.dt[1:] >= 1.0
     if slow.sum() == 0: return np.nan
@@ -610,7 +697,7 @@ def lfp_delta_v_rms(w):
 
 @hi
 def lfp_vq_slope_mid(w):
-    """L09 dV/dQ at q_mid (측정 전압 기반, OCV 아님)."""
+    """L09 전하량 중간점의 dV/dQ. OCV가 아니라 측정 전압으로 계산한다."""
     p = _plateau(w)
     if p is None: return np.nan
     qm, v_sm, dvdq_sm, q_tot, fin_b, plt_mask, dq_b, n_b = p
@@ -619,7 +706,11 @@ def lfp_vq_slope_mid(w):
 
 
 def _inflect(w):
-    """L10–L11: V-Q 변곡점. (inflect_v, inflect_q_frac) 또는 (nan, nan)."""
+    """L10, L11의 공통 계산. V-Q 변곡점의 (전압, 위치 비율)을 돌려준다.
+
+    d²V/dQ²의 부호가 바뀌는 빈 중 |d²V/dQ²|가 가장 큰 곳을 변곡점으로 본다.
+    없으면 (NaN, NaN)이다.
+    """
     p = _plateau(w)
     if p is None: return np.nan, np.nan
     qm, v_sm, dvdq_sm, q_tot, fin_b, plt_mask, dq_b, n_b = p
@@ -637,14 +728,17 @@ def _inflect(w):
 
 @hi
 def lfp_inflect_v(w):
+    """L10 V-Q 변곡점의 전압."""
     return _inflect(w)[0]
 
 @hi
 def lfp_inflect_q_frac(w):
+    """L11 V-Q 변곡점의 위치. 세그먼트 전하량에 대한 비율이다."""
     return _inflect(w)[1]
 
 @hi
 def lfp_v_concavity(w):
+    """L12 오목도. 전하 가중 평균 전압에서 처음과 끝 전압의 평균을 뺀다."""
     if len(w.v) < 6 or w.vq[3] < 0.005: return np.nan
     den = float(np.sum(w.ai * w.dt))
     v_mean = float(np.sum(w.v * w.ai * w.dt)) / den if den > 1e-9 else float(np.mean(w.v))
@@ -652,6 +746,7 @@ def lfp_v_concavity(w):
 
 @hi
 def lfp_phase_entry_dvdq(w):
+    """L13 세그먼트 처음 5% 빈의 |dV/dQ| 평균."""
     p = _plateau(w)
     if p is None: return np.nan
     qm, v_sm, dvdq_sm, q_tot, fin_b, plt_mask, dq_b, n_b = p
@@ -661,6 +756,7 @@ def lfp_phase_entry_dvdq(w):
 
 @hi
 def lfp_v_q_pearson(w):
+    """L14 전압과 누적 전하량의 피어슨 상관."""
     if len(w.v) < 6 or w.vq[3] < 0.005: return np.nan
     if np.std(w.v) > 1e-6 and np.std(w.q_rel) > 1e-9:
         return float(np.corrcoef(w.v, w.q_rel)[0, 1])
@@ -668,6 +764,7 @@ def lfp_v_q_pearson(w):
 
 @hi
 def lfp_ica_peak_cnt(w):
+    """L15 dQ/dV 곡선에서 높이가 0 이상인 극대점의 개수."""
     if len(w.v) < 6 or w.vq[3] < 0.005: return np.nan
     vmids, dqdv = w.ica
     if len(vmids) < 4: return np.nan
@@ -679,6 +776,7 @@ def lfp_ica_peak_cnt(w):
 
 @hi
 def lfp_plateau_v_slope(w):
+    """L16 플래토 빈에서 전압을 전하량에 선형 회귀한 기울기 [V/Ah]."""
     p = _plateau(w)
     if p is None: return np.nan
     qm, v_sm, dvdq_sm, q_tot, fin_b, plt_mask, dq_b, n_b = p
@@ -690,6 +788,7 @@ def lfp_plateau_v_slope(w):
 
 @hi
 def lfp_v_gradient_exit(w):
+    """L17 세그먼트 마지막 5% 빈의 |dV/dQ| 평균."""
     p = _plateau(w)
     if p is None: return np.nan
     qm, v_sm, dvdq_sm, q_tot, fin_b, plt_mask, dq_b, n_b = p
@@ -700,6 +799,7 @@ def lfp_v_gradient_exit(w):
 
 @hi
 def lfp_plateau_q_onset(w):
+    """L18 첫 플래토 빈의 위치. 세그먼트 전하량에 대한 비율이다."""
     p = _plateau(w)
     if p is None: return np.nan
     qm, v_sm, dvdq_sm, q_tot, fin_b, plt_mask, dq_b, n_b = p
@@ -708,6 +808,7 @@ def lfp_plateau_q_onset(w):
 
 @hi
 def lfp_dv_dt_plateau(w):
+    """L19 플래토 구간 원시 샘플의 |dV/dt| 평균 [mV/s]. 간격이 1초 이상인 샘플만 쓴다."""
     p = _plateau(w)
     if p is None: return np.nan
     qm, v_sm, dvdq_sm, q_tot, fin_b, plt_mask, dq_b, n_b = p
@@ -723,6 +824,7 @@ def lfp_dv_dt_plateau(w):
 
 @hi
 def lfp_v_ent_plateau(w):
+    """L20 플래토 빈 전압 히스토그램(10빈)의 섀넌 엔트로피. 플래토 빈이 10개 미만이면 NaN."""
     p = _plateau(w)
     if p is None: return np.nan
     qm, v_sm, dvdq_sm, q_tot, fin_b, plt_mask, dq_b, n_b = p
@@ -734,16 +836,17 @@ def lfp_v_ent_plateau(w):
 
 
 # ═══════════════════════════ D. morph (형태 거리) — 6 ═══════════════════════════
-# 창 곡선 vs 셀 신품(BOL) 곡선의 DTW/Fréchet. BOL 없으면 NaN.
+# 세그먼트 곡선과 셀의 BOL 곡선 사이의 DTW, Fréchet 거리다. 여기서는 이름만 정한다.
+# 값은 logics.py가 _seg_morph_curves의 곡선으로 계산한다.
 
 _MORPH_NAMES = [f"morph_{k}" for k in MORPH_KEYS]
 
 
-# ═══════════════════════════ 세그먼트 어댑터 (hi_correlation 소비자용) ═══════════════════════════
-# 개별 @hi 함수를 세그먼트 배열에 적용해 "{hi_name}_{seg}" 키 dict로 반환.
-# hi_correlation.py의 _seg_stat/_seg_diff/_seg_lfp 와 동일한 인터페이스.
+# ═══════════════════════════ 세그먼트 어댑터 (logics.py가 부른다) ═══════════════════════════
+# 등록된 @hi 함수를 세그먼트 배열에 적용해 {"{HI 이름}_{seg}": 값} dict를 돌려준다.
 
 def _seg_group(prefix: str, vs, ims, dts, qcs, seg: str) -> dict:
+    """이름이 prefix로 시작하는 HI를 모두 계산한다. 함수가 예외를 내면 그 HI는 NaN이다."""
     w = W.from_segment(vs, ims, dts, qcs)
     out = {}
     for name, fn in _HI.items():
@@ -756,19 +859,22 @@ def _seg_group(prefix: str, vs, ims, dts, qcs, seg: str) -> dict:
 
 
 def _seg_stat(vs, ims, dts, qcs, seg):
+    """세그먼트 하나의 stat HI 20개."""
     return _seg_group("stat_", vs, ims, dts, qcs, seg)
 
 def _seg_diff(vs, ims, dts, qcs, seg):
+    """세그먼트 하나의 diff HI 20개."""
     return _seg_group("diff_", vs, ims, dts, qcs, seg)
 
 def _seg_lfp(vs, ims, dts, qcs, seg):
+    """세그먼트 하나의 lfp HI 20개."""
     return _seg_group("lfp_",  vs, ims, dts, qcs, seg)
 
 
 # ═══════════════════════════ 엔트리포인트 ═══════════════════════════
 
 def hi_names(*_) -> list:
-    """등록된 HI 이름 목록 (stat+diff+lfp + morph 고정 6개)."""
+    """HI 이름 66개를 돌려준다. 등록된 stat/diff/lfp 60개 뒤에 morph 6개가 온다."""
     return list(_HI) + _MORPH_NAMES
 
 

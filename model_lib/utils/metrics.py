@@ -26,15 +26,11 @@ def mape(y_true: np.ndarray, y_pred: np.ndarray) -> float:
     return float(np.mean(np.abs((y_true[mask] - y_pred[mask]) / y_true[mask])) * 100.0)
 
 
-def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray,
-                    names: list[str] | None = None) -> Dict[str, float]:
-    """rmse, mae, r2, mape를 dict로 돌려준다. names를 주면 그 이름의 지표만 남긴다."""
-    all_metrics = {
+def compute_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[str, float]:
+    """rmse, mae, r2, mape를 dict로 돌려준다."""
+    return {
         "rmse": rmse(y_true, y_pred),
         "mae": mae(y_true, y_pred),
         "r2": r2(y_true, y_pred),
         "mape": mape(y_true, y_pred),
     }
-    if names is None:
-        return all_metrics
-    return {k: v for k, v in all_metrics.items() if k in names}

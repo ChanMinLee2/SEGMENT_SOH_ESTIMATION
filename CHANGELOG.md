@@ -3,6 +3,16 @@
 코드 주석에 있던 날짜별 변경 기록을 옮겨 둔 파일이다. 코드 주석은 현재 로직만 설명하고,
 "언제 왜 바뀌었는지"는 여기와 git log에 둔다. 최근 항목이 위에 온다.
 
+## 여러 파일에 걸친 정리
+
+### 2026-12-07 (R10)
+- R10: 쓰이지 않는 코드를 지웠다. 저장만 하고 읽지 않던 것(`SCRModel.n_classes`, `_PROJECT_ROOT`,
+  `L0LambdaScheduler`의 `total_epochs`, `compute_metrics`의 `names`, `_build_cell_df`의 `policy`),
+  호출이 없던 것(`tqdm` 래퍼, `Segmenter.fit`, `hi_compute.hi_names`와 그 `__main__` 블록,
+  `W.dQ`·`W.vrange`), 안 쓰는 import와 상수(`sys`, `get_hi_cols_for_seg`, `STEP_DIR`, `_MORPH_GRID`,
+  `_PHASE_POS`), 저장소에 없는 `legacy_results/` 경로, `6_eval/test.py`의 `5_train` 경로 추가가 대상이다.
+  `logics.resolve_cache_and_axis_dir`는 `q_frac_ref`가 아닌 축을 받으면 오류를 낸다.
+
 ## run_pipeline.py
 
 ### 2026-12-06 (R9)

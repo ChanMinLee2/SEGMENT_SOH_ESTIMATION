@@ -562,13 +562,11 @@ def resolve_cache_and_axis_dir(
     cache_path = cache_path if cache_path is not None else C.CACHE_PATH
     # 태그는 common/scenario/path_tag.axis_path_tag로 만든다. parameters._qfref_axis_tag도
     # 같은 함수를 쓴다.
-    if axis == "q_frac_ref":
-        _tag      = axis_path_tag(axis_cfg)
-        _cache    = cache_path.parent / f"hi_features_qfref_{_tag}.pkl"
-        _axis_dir = f"q_frac_ref/{_tag}"
-    else:
-        _cache    = cache_path.parent / f"hi_features_{axis}.pkl"
-        _axis_dir = axis
+    if axis != "q_frac_ref":
+        raise ValueError(f"세그먼트 축은 'q_frac_ref'뿐이다. 받은 값: {axis!r}")
+    _tag      = axis_path_tag(axis_cfg)
+    _cache    = cache_path.parent / f"hi_features_qfref_{_tag}.pkl"
+    _axis_dir = f"q_frac_ref/{_tag}"
     if dataset_group != "lfp":
         _cache    = _cache.with_name(_cache.stem + f"_{dataset_group}.pkl")
         _axis_dir = f"{_axis_dir}_{dataset_group}"
@@ -691,7 +689,7 @@ def _print_run_config(axis: str, axis_cfg: dict, workers: int, force: bool) -> N
     except Exception:
         _params, _n_scen = dict(axis_cfg), "?"
     # 저장 폴더 이름. resolve_cache_and_axis_dir와 같은 규칙이지만 그룹 접미사는 붙이지 않는다.
-    _axis_dir = f"q_frac_ref/{axis_path_tag(axis_cfg)}" if axis == "q_frac_ref" else axis
+    _axis_dir = f"q_frac_ref/{axis_path_tag(axis_cfg)}"
     w = 64
     print("\n" + "=" * w)
     print("  HI 추출 실행 조건")

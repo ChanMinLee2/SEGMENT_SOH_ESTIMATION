@@ -29,7 +29,6 @@ if not hasattr(np, "trapezoid"):        # numpy<2.0 호환
 THETA_FLAT  = 0.25    # 플래토 판별 임계값 [V/Ah]. |dV/dQ|가 이보다 작은 빈이 플래토다
 _MORPH_GRID = 50      # morph 곡선 보간 그리드 해상도
 _DTW_BAND   = 5       # Sakoe-Chiba 밴드 폭
-MORPH_KEYS  = ["vt_dtw", "vq_dtw", "ve_dtw", "vt_frec", "vq_frec", "ve_frec"]
 
 _HI: dict = {}        # 등록부. HI 이름 → 함수, 정의한 순서대로
 
@@ -229,14 +228,6 @@ class W:
     @cached_property
     def q_rel(self):
         return self.q - self.q[0]
-
-    @cached_property
-    def dQ(self):
-        return float(self.q[-1])
-
-    @cached_property
-    def vrange(self):
-        return float(self.v.max() - self.v.min())
 
     @cached_property
     def t_norm(self):
@@ -836,10 +827,8 @@ def lfp_v_ent_plateau(w):
 
 
 # ═══════════════════════════ D. morph (형태 거리) — 6 ═══════════════════════════
-# 세그먼트 곡선과 셀의 BOL 곡선 사이의 DTW, Fréchet 거리다. 여기서는 이름만 정한다.
+# 세그먼트 곡선과 셀의 BOL 곡선 사이의 DTW, Fréchet 거리다. 이름은 hi_schema.MORPH_KEYS에 있고,
 # 값은 logics.py가 _seg_morph_curves의 곡선으로 계산한다.
-
-_MORPH_NAMES = [f"morph_{k}" for k in MORPH_KEYS]
 
 
 # ═══════════════════════════ 세그먼트 어댑터 (logics.py가 부른다) ═══════════════════════════
@@ -870,26 +859,3 @@ def _seg_lfp(vs, ims, dts, qcs, seg):
     """세그먼트 하나의 lfp HI 20개."""
     return _seg_group("lfp_",  vs, ims, dts, qcs, seg)
 
-
-# ═══════════════════════════ 엔트리포인트 ═══════════════════════════
-
-def hi_names(*_) -> list:
-    """HI 이름 66개를 돌려준다. 등록된 stat/diff/lfp 60개 뒤에 morph 6개가 온다."""
-    return list(_HI) + _MORPH_NAMES
-
-
-if __name__ == "__main__":
-    import pandas as pd
-    from data_directories import DATA_4_HI_ROOT  # pip install -e . 로 import 가능
-    _pkl  = next((DATA_4_HI_ROOT / "MIT").glob("*.pkl"), None)
-    if _pkl:
-        import pickle
-        with open(_pkl, "rb") as f: df = pickle.load(f)
-        cyc = df.iloc[9]
-        v = cyc[[c for c in df.columns if c.startswith("stat_v_mean")]].values[:1]  # fallback
-        print(f"등록된 HI: {len(hi_names())}개 (@hi {len(_HI)} + morph {len(_MORPH_NAMES)})")
-    else:
-        print(f"등록된 HI: {len(hi_names())}개 (@hi {len(_HI)} + morph {len(_MORPH_NAMES)})")
-        print("HI 목록:")
-        for n in hi_names():
-            print(f"  {n}")

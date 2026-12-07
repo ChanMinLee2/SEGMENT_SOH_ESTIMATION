@@ -184,12 +184,20 @@ STAGE_SPEC: dict[str, dict] = {
         split_json_gone=[],
         variants_gone=["mlp_socref", "transformer_hl", "transformer_lossopts"],
     ),
+    "R10": dict(
+        title="쓰이지 않는 코드 삭제(저장만 하는 속성·인자, 안 쓰는 import·상수·함수, 없는 legacy_results 경로, "
+              "도달하지 않는 축 분기)",
+        tokens=["LEGACY_P1V2_RUNS_DIR", "legacy_results", "total_epochs", "_PROJECT_ROOT", "_MORPH_NAMES",
+                "hi_names"],
+        removed_paths=[], param_keys=[], cfg_keys=[], log_cols=[], summary_keys=[], files_gone=[],
+        metrics_gone=[], split_json_gone=[],
+    ),
 }
 
 STEPS_EXPECTED = {
     "R0": [1, 2, 3, 4, 5, 6, 7, 8, 9], "R1": [1, 2, 3, 4, 5, 6, 7, 8, 9], "R2": [1, 2, 3, 4, 5, 6, 8, 9],
     "R3": [1, 2, 3, 4, 5, 8, 9], "R4": [1, 2, 3, 4, 8, 9], "R5": [1, 2, 3, 4, 8, 9], "R6": [1, 2, 3, 4, 5, 6],
-    "R7": [1, 2, 3, 4, 5, 6], "R8": [1, 2, 3, 4, 5, 6], "R9": [1, 2, 3, 4, 5, 6],
+    "R7": [1, 2, 3, 4, 5, 6], "R8": [1, 2, 3, 4, 5, 6], "R9": [1, 2, 3, 4, 5, 6], "R10": [1, 2, 3, 4, 5, 6],
 }
 
 
@@ -231,6 +239,8 @@ def scan_files(stage: str, token_stage: str | None = None) -> list[Path]:
     if token_stage is not None and L.stage_idx(token_stage) >= 9:
         files += [L.ROOT / "4_hi_analysis" / "plot.py"]
         dirs.append("3_integrity")
+    if token_stage is not None and L.stage_idx(token_stage) >= 10:
+        files += [L.ROOT / "4_hi_analysis" / "tools" / "hi_compute.py", L.ROOT / "1_convert" / "convert_unified.py"]
     for d in dirs:
         base = L.ROOT / d
         if base.exists():

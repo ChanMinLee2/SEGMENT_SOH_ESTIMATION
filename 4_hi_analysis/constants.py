@@ -7,12 +7,9 @@
 logics.build_hi_groups()로 만든다.
 """
 
-from pathlib import Path
-
 from data_directories import DATA_4_HI_ROOT, PKL_CACHE_ROOT
 from utils.hi_schema import STAT_KEYS, DIFF_KEYS, LFP_KEYS, MORPH_KEYS
 
-STEP_DIR     = Path(__file__).resolve().parent
 MIT_DIR      = DATA_4_HI_ROOT / "clean" / "MIT"
 HUST_DIR     = DATA_4_HI_ROOT / "clean" / "HUST"
 TJU_DIR      = DATA_4_HI_ROOT / "clean" / "TJU"
@@ -35,7 +32,6 @@ _PHASE_NEG = -0.01       # 전류가 이 값(A)보다 작으면 discharge
 _PROGRESS_BATCH = 20     # 사이클 N개마다 진행률 큐에 보고한다. 프로세스 간 통신 부담을 줄인다
 
 # ── 형태학적 거리(DTW/Fréchet) 상수 ──────────────────────────────────────────
-_MORPH_GRID = 50   # 보간 그리드 해상도
 _DTW_BAND   = 5    # Sakoe-Chiba 밴드 폭. 그리드의 10%만큼 위상 이동을 허용한다
 # _dtw_batch가 한 번에 처리하는 곡선 수. 곡선 N개를 한꺼번에 넣으면 (N,50,50) 배열이 생겨
 # 장수명 셀에서 메모리가 모자란다. 이 크기로 잘라 피크 메모리를 셀 크기와 무관하게 묶는다.

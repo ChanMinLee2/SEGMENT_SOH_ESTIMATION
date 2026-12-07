@@ -22,7 +22,6 @@ main의 흐름:
 
 사용 예:
   python 6_eval/test.py --run-dir model_lib/results/p1v2_runs/<run>
-  python 6_eval/test.py --run-dir legacy_results/experiments/phase1_lab/results/p1v2_runs/<run>
 """
 
 from __future__ import annotations
@@ -38,8 +37,7 @@ from scipy.ndimage import gaussian_filter
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 # parameters, common, models, datasets, evaluation, utils는 pip install -e .로 설치돼 있어
-# 그대로 import된다(pyproject.toml). 5_train/은 설치 대상이 아니라서 경로에 따로 넣는다.
-sys.path.insert(0, str(PROJECT_ROOT / "5_train"))
+# 그대로 import된다(pyproject.toml).
 
 # Windows 콘솔이 cp949이면 특수문자 print에서 UnicodeEncodeError가 나므로 UTF-8로 바꿔 둔다.
 for _stream in (sys.stdout, sys.stderr):

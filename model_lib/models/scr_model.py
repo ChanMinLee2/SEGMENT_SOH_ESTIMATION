@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Optional
 
 import torch
@@ -21,9 +20,6 @@ from utils.hi_schema import N_HI
 from models.cap_heads import build_cap_head
 from models.hard_concrete import HardConcreteGate
 from utils.legacy_config import check_model_cfg
-
-# 저장소 루트.
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 class SCRModel(nn.Module):
@@ -56,7 +52,6 @@ class SCRModel(nn.Module):
             spec = noscen_spec()
         self.spec = spec
         self.n_scenarios = spec.n_scenarios
-        self.n_classes   = spec.n_classes
 
         # 방향마다 게이트가 하나씩이므로 충전 1개·방전 1개 구조의 spec만 받는다.
         bad = []

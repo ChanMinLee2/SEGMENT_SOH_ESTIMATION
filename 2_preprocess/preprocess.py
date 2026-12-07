@@ -35,7 +35,6 @@ MIT, HUST, TJU, CALCE에 똑같이 적용한다.
 
 import argparse
 import pickle
-import sys
 import traceback
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import date

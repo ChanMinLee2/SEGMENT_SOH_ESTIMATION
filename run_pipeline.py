@@ -43,9 +43,7 @@ for _stream in (sys.stdout, sys.stderr):
 ROOT = Path(__file__).resolve().parent
 
 # 실험 폴더 위치. 폴더 이름은 "{MMDD_HHMM}_p1v2_{tag}_seed{seed}"다.
-# 새 run은 P1V2_RUNS_DIR에 쌓이고, LEGACY 쪽은 옛 run 아카이브라서 있을 때만 읽는다.
 P1V2_RUNS_DIR = ROOT / "model_lib" / "results" / "p1v2_runs"
-LEGACY_P1V2_RUNS_DIR = ROOT / "legacy_results" / "experiments" / "phase1_lab" / "results" / "p1v2_runs"
 
 # (번호, 이름, 스크립트 경로, 기본 추가 인자, --workers 지원 여부)
 STEPS = [
@@ -73,13 +71,12 @@ def _fmt_time(sec: float) -> str:
 def _latest_p1v2_run_dir() -> Path | None:
     """가장 최근에 수정된 run 폴더를 돌려준다. 없으면 None.
 
-    Step 6만 실행할 때의 평가 대상이다. 새 위치와 옛 위치를 모두 찾고,
-    config.yaml이 없는 폴더(스윕 기록 폴더, 빈 폴더)는 건너뛴다.
+    Step 6만 실행할 때의 평가 대상이다. config.yaml이 없는 폴더(스윕 기록 폴더, 빈 폴더)는
+    건너뛴다.
     """
-    all_dirs = [
-        d for base in (P1V2_RUNS_DIR, LEGACY_P1V2_RUNS_DIR) if base.exists()
-        for d in base.iterdir() if d.is_dir() and (d / "config.yaml").exists()
-    ]
+    if not P1V2_RUNS_DIR.exists():
+        return None
+    all_dirs = [d for d in P1V2_RUNS_DIR.iterdir() if d.is_dir() and (d / "config.yaml").exists()]
     if not all_dirs:
         return None
     return max(all_dirs, key=lambda d: d.stat().st_mtime)

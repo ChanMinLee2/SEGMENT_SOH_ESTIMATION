@@ -44,7 +44,6 @@ cycles DataFrame 컬럼:
 import argparse
 import os
 import pickle
-import sys
 import time
 import traceback
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -245,11 +244,10 @@ def _load_cycle_field(f, c_grp, field, j):
     return np.atleast_1d(raw[j]).flatten().astype(float)
 
 
-def _build_cell_df(cycle_nums, QD_arr, cycles_raw, policy):
+def _build_cell_df(cycle_nums, QD_arr, cycles_raw):
     """MIT 셀 하나의 사이클별 원시 배열을 cycles DataFrame으로 만든다.
 
     time_s는 사이클 첫 값을 0으로 둔 상대 시간(초)이고, capacity_Ah는 summary의 QDischarge다.
-    policy 인자는 쓰지 않는다.
     """
     rows = []
     for cyc_num, QD, raw in zip(cycle_nums, QD_arr, cycles_raw):
@@ -356,8 +354,7 @@ def _process_and_save_mit(cell_key: str, cell_data: dict, batch_num: int,
     Returns:
         요약 dict. unified에 저장하지 않았으면 빈 dict.
     """
-    df = _build_cell_df(cell_data["cycle_nums"], cell_data["QD_arr"],
-                        cell_data["cycles_raw"], cell_data["policy"])
+    df = _build_cell_df(cell_data["cycle_nums"], cell_data["QD_arr"], cell_data["cycles_raw"])
     if df.empty:
         return {}
 
@@ -520,8 +517,7 @@ def convert_mit(out_root: Path, target_cell: str = None, n_workers: int = 3,
             if b2k not in batch2_raw:
                 continue
             d = batch2_raw[b2k]
-            df_b2 = _build_cell_df(d["cycle_nums"], d["QD_arr"],
-                                    d["cycles_raw"], d["policy"])
+            df_b2 = _build_cell_df(d["cycle_nums"], d["QD_arr"], d["cycles_raw"])
             cont_dfs[b2k] = df_b2
             print(f"  {b2k}: {df_b2['cycle'].nunique()}개 사이클")
             del batch2_raw[b2k]

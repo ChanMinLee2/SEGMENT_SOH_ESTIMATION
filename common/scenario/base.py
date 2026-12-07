@@ -117,9 +117,6 @@ class Segmenter(ABC):
 
     name: str = "base"
 
-    def fit(self, train_cells) -> None:
-        """학습 셀로 미리 맞출 것이 있는 세그멘터만 구현한다. 기본은 아무것도 하지 않는다."""
-
     @abstractmethod
     def iter_segments(
         self,

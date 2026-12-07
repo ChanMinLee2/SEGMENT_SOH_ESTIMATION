@@ -125,7 +125,6 @@ def _plot_gate_probs(
 
     for ax, (title, gate, threshold, color) in zip(axes, gates_info):
         prob = gate.gate_prob().detach().cpu().numpy()
-        idx  = np.arange(len(prob))
         sorted_idx = np.argsort(prob)[::-1]
         sorted_prob = prob[sorted_idx]
 

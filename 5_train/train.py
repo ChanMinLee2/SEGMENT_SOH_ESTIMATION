@@ -242,7 +242,7 @@ def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace) -
         print(f"[p1v2] l0_warmup_epochs_override: {params.l0_warmup_epochs_override} (yaml 값 무시)")
     # lambda_l0 일정. loss_cfg["lambda_l0_schedule"]이 "delayed_warmup"이면 워밍업 동안 0이고
     # 그 뒤 증가 구간에 걸쳐 목표값까지 선형으로 오른다. "none"이거나 목표값이 0이면 처음부터 목표값이다.
-    l0_scheduler = L0LambdaScheduler(target=loss_cfg["lambda_l0"], loss_cfg=loss_cfg, total_epochs=epochs)
+    l0_scheduler = L0LambdaScheduler(target=loss_cfg["lambda_l0"], loss_cfg=loss_cfg)
     l0_warmup_ep = loss_cfg.get("lambda_l0_warmup_epochs", 50)
     l0_ramp_ep = loss_cfg.get("lambda_l0_ramp_epochs", 50)
     # 이 에폭부터 체크포인트 후보다. beta 감쇠도 같은 두 값을 쓰므로 lambda_l0 일정이 "none"이어도

@@ -25,9 +25,7 @@ import pandas as pd
 import torch
 from torch.utils.data import Dataset
 
-from utils.hi_schema import (
-    get_hi_cols_for_seg, get_native_hi_cols, N_HI,
-)
+from utils.hi_schema import get_native_hi_cols, N_HI
 from common.scenario import noscen_spec
 from common.scenario.base import ScenarioSpec
 

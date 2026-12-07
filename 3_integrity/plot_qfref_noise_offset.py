@@ -57,7 +57,6 @@ EXAMPLE_CELLS = [
     ("CALCE", "CS2_33"), ("CALCE", "CX2_34"), ("CALCE", "CX2_16"),
 ]
 
-_PHASE_POS = 0.01
 _PHASE_NEG = -0.01
 
 # 조건 순서대로 색을 준다. offset_amp가 같은 조건이 여럿일 수 있어(재보정 유무 등) 값이 아니라

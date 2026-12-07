@@ -21,15 +21,13 @@ class L0LambdaScheduler:
     Args:
         target: 최종 lambda_l0 값.
         loss_cfg: 설정의 loss 섹션.
-        total_epochs: 전체 에폭 수. 저장만 하고 계산에는 쓰지 않는다.
     """
 
-    def __init__(self, target: float, loss_cfg: dict, total_epochs: int):
+    def __init__(self, target: float, loss_cfg: dict):
         self.target       = target
         self.schedule     = loss_cfg.get("lambda_l0_schedule", "none")
         self.warmup_ep    = loss_cfg.get("lambda_l0_warmup_epochs", 50)
         self.ramp_ep      = loss_cfg.get("lambda_l0_ramp_epochs",   50)
-        self.total_epochs = total_epochs
 
     def get(self, epoch: int) -> float:
         """epoch에서 쓸 lambda_l0 값을 돌려준다."""

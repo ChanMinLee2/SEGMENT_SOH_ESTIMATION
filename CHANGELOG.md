@@ -5,13 +5,20 @@
 
 ## 여러 파일에 걸친 정리
 
-### 2026-12-07 (R10)
+### 2026-12-07 (R10, R11)
 - R10: 쓰이지 않는 코드를 지웠다. 저장만 하고 읽지 않던 것(`SCRModel.n_classes`, `_PROJECT_ROOT`,
   `L0LambdaScheduler`의 `total_epochs`, `compute_metrics`의 `names`, `_build_cell_df`의 `policy`),
   호출이 없던 것(`tqdm` 래퍼, `Segmenter.fit`, `hi_compute.hi_names`와 그 `__main__` 블록,
   `W.dQ`·`W.vrange`), 안 쓰는 import와 상수(`sys`, `get_hi_cols_for_seg`, `STEP_DIR`, `_MORPH_GRID`,
   `_PHASE_POS`), 저장소에 없는 `legacy_results/` 경로, `6_eval/test.py`의 `5_train` 경로 추가가 대상이다.
   `logics.resolve_cache_and_axis_dir`는 `q_frac_ref`가 아닌 축을 받으면 오류를 낸다.
+- R11: 옛 이름과 문구를 지금 의미로 바꿨다. 스텝 이름은 "모델 학습"·"모델 평가", 로그 접두사는
+  `[train]`·`[test]`다. 그림 제목과 출력 문구의 "시나리오"는 "방향"으로, 데이터셋 범례는 실제 그린
+  데이터셋으로 바꿨다. 예측 dict의 키는 `soh_pred`·`soh_true`다(값이 SOH 비율이다). 다른 파일이
+  가져다 쓰는 함수는 밑줄을 뗐다(`plot_loss_curves`, `plot_gate_probs`, `plot_scatter`,
+  `plot_capacity_curves`, `save_scen_masks_to_json`, `save_effective_regression_his`).
+  `model_lib/training/scr_trainer.py`는 `l0_scheduler.py`로 이름을 바꿨다. 옛 존 이름(`dis_hi`,
+  `chg_lo`)은 코드에서 없앴다. 저장되는 파일의 이름·키·값은 바뀌지 않았다.
 
 ## run_pipeline.py
 
@@ -244,7 +251,7 @@
 ### 날짜 미상 (docs/260915_RESULTS.md 관련)
 - `l0_norm_constant`를 추가했다. L0 정규화 상수가 게이트 수에 따라 달라지는 교란을 분리해 보려는 것이다.
 
-## model_lib/training/scr_trainer.py
+## model_lib/training/l0_scheduler.py (옛 scr_trainer.py)
 
 ### 2026-12-06
 - R9: lambda_l0 일정 중 제곱 램프(exp_ramp)와 코사인 반복(cyclic)을 제거했다.

@@ -694,7 +694,7 @@ def _print_run_config(axis: str, axis_cfg: dict, workers: int, force: bool) -> N
     print("\n" + "=" * w)
     print("  HI 추출 실행 조건")
     print("=" * w)
-    print(f"  세그먼트 축      : {axis}   (시나리오 {_n_scen}개)")
+    print(f"  세그먼트 축      : {axis}   (방향 {_n_scen}개)")
     if _params:
         print(f"  축 파라미터      : {json.dumps(_params, ensure_ascii=False)}")
     print(f"  워커 수          : {workers}")

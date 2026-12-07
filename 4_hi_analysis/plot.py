@@ -59,6 +59,8 @@ plt.rcParams["axes.unicode_minus"] = False
 SAMPLE_CELL_IDS = {"MIT": "b1c0", "HUST": "1-1", "TJU": "CY25-05_1-#1", "CALCE": "CS2_8"}
 DATASET_CMAPS   = {"MIT": "Blues", "HUST": "Oranges", "TJU": "Greens", "CALCE": "Purples"}
 DATASET_COLORS  = {"MIT": "#1f77b4", "HUST": "#d55e00", "TJU": "#2ca02c", "CALCE": "#9467bd"}
+# 그림 제목에 적는 DATASET_COLORS의 색 이름.
+DATASET_COLOR_NAMES = {"MIT": "파란", "HUST": "주황", "TJU": "초록", "CALCE": "보라"}
 # 오버레이 그림의 데이터셋별 선 모양. MIT와 TJU는 실선, HUST와 CALCE는 점선이다.
 DATASET_LINESTYLE = {"MIT": "-", "HUST": "--", "TJU": "-", "CALCE": "--"}
 
@@ -435,10 +437,12 @@ def _plot_step4_segment_hi_trend(df: pd.DataFrame, out_path: Path,
         "\n( y=0: BOL 기준곡선과 동일,  열화 진행 → 거리 증가 )"
         if is_morph else ""
     )
+    _present = set(df["dataset"])
+    ds_note = "   ".join(f"■ {DATASET_COLOR_NAMES[ds]} 계열={ds}" for ds in DATASET_COLORS if ds in _present)
     fig.suptitle(
         f"세그먼트별 HI 열화 추이 -{cat_title}{morph_note}\n"
         "( 행=세그먼트,  열=HI 종류,  x=Capacity Ah )\n"
-        "■ 파란 계열=MIT   ■ 주황 계열=HUST",
+        f"{ds_note}",
         fontsize=13, fontweight="bold",
     )
 
@@ -514,10 +518,13 @@ def _plot_step4_segment_hi_overlay(df: pd.DataFrame, out_path: Path,
         squeeze=False,
     )
     fig.patch.set_facecolor("#f5f5f5")
+    _present = set(df["dataset"])
+    ls_note = "  /  ".join(f"{'실선' if ls == '-' else '점선'} = {ds}"
+                           for ds, ls in DATASET_LINESTYLE.items() if ds in _present)
     fig.suptitle(
-        f"시나리오 오버레이 -{cat_title}\n"
-        "서브플랏 = 1 HI,  N개 시나리오 동시 표시  (x = Capacity Ah)\n"
-        "dis: 파란 계열 ●  |  chg: 주황 계열 ●  |  실선 = MIT  /  점선 = HUST",
+        f"방향 오버레이 -{cat_title}\n"
+        "서브플랏 = 1 HI,  충전·방전 동시 표시  (x = Capacity Ah)\n"
+        f"dis: 파란 계열 ●  |  chg: 주황 계열 ●  |  {ls_note}",
         fontsize=12, fontweight="bold",
     )
 
@@ -1153,8 +1160,7 @@ def _plot_step4_axis_aware_cycle_segments(dataset: str, cell_id: str, cycle: int
     fig, (ax_v, ax_vq, ax_i) = plt.subplots(
         3, 1, figsize=(14, 10), gridspec_kw={"height_ratios": [1.6, 1.6, 1]})
     fig.suptitle(
-        f"Cell: {cell_id} | Cycle: {cycle} | axis={P.FIXED_SEG_AXIS} "
-        f"| assign={P.ACTIVE_AXIS_CONFIG.get('assign', 'position_bin')}",
+        f"Cell: {cell_id} | Cycle: {cycle} | axis={P.FIXED_SEG_AXIS}",
         fontsize=11, fontweight="bold")
 
     def _draw_phase_time(arr, records, t_offset, label, line_color):
@@ -1216,7 +1222,7 @@ def _plot_step4_axis_aware_cycle_segments(dataset: str, cell_id: str, cycle: int
                                 lw=7, alpha=0.6, label=name)
                      for sid, name in enumerate(spec.scenario_names)]
     ax_v.legend(handles=scen_handles, loc="upper right", fontsize=7, ncol=3, framealpha=0.9,
-                title="시나리오(색 계열) — 같은 계열 내 옅음→진함 = 세그먼트 순서",
+                title="방향(색 계열) — 같은 계열 내 옅음→진함 = 세그먼트 순서",
                 title_fontsize=7)
     ax_v.set_ylabel("Voltage (V)", fontsize=10)
     ax_v.set_title("V-t curve (실제 시간 — CC/CV 등 체류시간 차이로 세그먼트 폭이 달라 보임)",

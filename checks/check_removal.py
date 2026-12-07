@@ -192,12 +192,23 @@ STAGE_SPEC: dict[str, dict] = {
         removed_paths=[], param_keys=[], cfg_keys=[], log_cols=[], summary_keys=[], files_gone=[],
         metrics_gone=[], split_json_gone=[],
     ),
+    "R11": dict(
+        title="옛 이름과 문구 정리(Phase 1·p1v2 로그 접두사, 옛 존 이름, 시나리오 표기, SOH인데 cap_*_raw인 키, "
+              "밑줄 함수 이름, scr_trainer 파일 이름, 문자열의 날짜·단계 표기)",
+        tokens=["Phase 1", "[p1v2]", "[test_p1]", "dis_hi", "chg_lo", "cap_pred_raw", "cap_true_raw",
+                "preds_norm", "trues_norm", "scr_trainer", "_plot_loss_curves", "_plot_gate_probs",
+                "_plot_scatter", "_save_scen_masks_to_json", "_save_effective_regression_his"],
+        removed_paths=["model_lib/training/scr_trainer.py"],
+        param_keys=[], cfg_keys=[], log_cols=[], summary_keys=[], files_gone=[], metrics_gone=[],
+        split_json_gone=[],
+    ),
 }
 
 STEPS_EXPECTED = {
     "R0": [1, 2, 3, 4, 5, 6, 7, 8, 9], "R1": [1, 2, 3, 4, 5, 6, 7, 8, 9], "R2": [1, 2, 3, 4, 5, 6, 8, 9],
     "R3": [1, 2, 3, 4, 5, 8, 9], "R4": [1, 2, 3, 4, 8, 9], "R5": [1, 2, 3, 4, 8, 9], "R6": [1, 2, 3, 4, 5, 6],
     "R7": [1, 2, 3, 4, 5, 6], "R8": [1, 2, 3, 4, 5, 6], "R9": [1, 2, 3, 4, 5, 6], "R10": [1, 2, 3, 4, 5, 6],
+    "R11": [1, 2, 3, 4, 5, 6],
 }
 
 

@@ -116,7 +116,7 @@ def _resolve_run_and_config(run_dir_arg: str) -> SimpleNamespace:
         FileNotFoundError: run 폴더에 config.yaml이 없을 때.
     """
     device = _resolve_device(P.FIXED_DEVICE or "auto")
-    print(f"[test_p1] device={device}")
+    print(f"[test] device={device}")
 
     run_dir = Path(run_dir_arg)
     if not run_dir.is_absolute():
@@ -131,8 +131,8 @@ def _resolve_run_and_config(run_dir_arg: str) -> SimpleNamespace:
     check_config(cfg)   # 옛 model·loss 키가 지금의 방향 2개 구조와 다른 뜻이면 여기서 멈춘다
     # 데이터 경로는 이 run의 config.yaml 값을 그대로 쓴다. P.ACTIVE_DATA_DIR로 덮어쓰면 다른 축
     # 설정으로 학습된 run을 지금 parameters.py의 데이터로 평가하게 된다.
-    print(f"[test_p1] data_dir(config.yaml): {cfg['data']['data_dir']}")
-    print(f"[test_p1] seg_data_dir(config.yaml): {cfg['data']['seg_data_dir']}")
+    print(f"[test] data_dir(config.yaml): {cfg['data']['data_dir']}")
+    print(f"[test] seg_data_dir(config.yaml): {cfg['data']['seg_data_dir']}")
 
     summary_path = run_dir / "p1v2_summary.json"
     summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.exists() else {}
@@ -151,9 +151,9 @@ def _load_checkpoint(run_dir: Path) -> SimpleNamespace:
                  else run_dir / "checkpoints" / "best_by_saturation.pt")
     if not ckpt_path.exists():
         raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
-    print(f"[test_p1] checkpoint: {ckpt_path}")
+    print(f"[test] checkpoint: {ckpt_path}")
     ckpt = torch.load(ckpt_path, map_location="cpu")
-    print(f"[test_p1] epoch={ckpt.get('epoch')} "
+    print(f"[test] epoch={ckpt.get('epoch')} "
           f"gate_saturation={ckpt.get('gate_saturation', float('nan')):.4f} "
           f"val_rmse={ckpt.get('val_rmse', float('nan')):.6f}")
     return SimpleNamespace(ckpt_path=ckpt_path, ckpt=ckpt)
@@ -198,7 +198,7 @@ def _run_evaluation(model: SCRModel, device: torch.device, data: SimpleNamespace
     test_ds = data.test_ds
 
     rep_cells = P.ACTIVE_REP_CELLS or _pick_rep_cells(test_ds, cfg, 5)
-    print(f"[test_p1] rep_cells: {rep_cells}")
+    print(f"[test] rep_cells: {rep_cells}")
 
     figures_dir = run_dir / "figures"
     evaluator = SCREvaluator(
@@ -208,12 +208,12 @@ def _run_evaluation(model: SCRModel, device: torch.device, data: SimpleNamespace
 
     test_modes = evaluator.evaluate_oracle(test_ds)
     pred = test_modes["oracle"]["_pred"]
-    print(f"[test_p1] test oracle capacity metrics: {test_modes['oracle']['capacity']}")
-    evaluator._plot_scatter(pred, tag="test_oracle")
+    print(f"[test] test oracle capacity metrics: {test_modes['oracle']['capacity']}")
+    evaluator.plot_scatter(pred, tag="test_oracle")
     _plot_error_heatmaps(pred, spec, figures_dir, tag="test_oracle")
-    evaluator._plot_capacity_curves(pred)
+    evaluator.plot_capacity_curves(pred)
     _plot_hi_importance_ranking(run_dir, figures_dir, spec)
-    print(f"[test_p1] 저장: {figures_dir}")
+    print(f"[test] 저장: {figures_dir}")
 
     return SimpleNamespace(test_modes=test_modes, evaluator=evaluator)
 
@@ -286,7 +286,7 @@ def _render_error_heatmap(x: np.ndarray, y_edges: np.ndarray, y: np.ndarray, err
     fig.colorbar(im, ax=ax, label=cbar_label)
     fig.savefig(out_path, dpi=200, bbox_inches="tight")
     plt.close(fig)
-    print(f"[test_p1] saved {out_path}")
+    print(f"[test] saved {out_path}")
 
 
 def _plot_error_heatmaps(pred_dict: dict, spec, figures_dir: Path, tag: str = "test_oracle") -> None:
@@ -302,8 +302,8 @@ def _plot_error_heatmaps(pred_dict: dict, spec, figures_dir: Path, tag: str = "t
         return
 
     cap_init = np.asarray(pred_dict["cap_init_raw"], dtype=float)
-    cap_true = np.asarray(pred_dict["cap_true_raw"], dtype=float) * cap_init
-    cap_pred = np.asarray(pred_dict["cap_pred_raw"], dtype=float) * cap_init
+    cap_true = np.asarray(pred_dict["soh_true"], dtype=float) * cap_init
+    cap_pred = np.asarray(pred_dict["soh_pred"], dtype=float) * cap_init
     err_ah = np.abs(cap_pred - cap_true)
     err_pct = err_ah / cap_true * 100.0
     cycles = np.asarray(pred_dict["cycles"], dtype=float)
@@ -384,7 +384,7 @@ def _plot_hi_importance_ranking(run_dir: Path, figures_dir: Path, spec) -> None:
     plt.rcParams["axes.unicode_minus"] = False
     raw_path = run_dir / "gates" / "regression_HIs.json"
     if not raw_path.exists():
-        print(f"[test_p1] {raw_path} 없음 — HI 중요도 랭킹 플랏 스킵")
+        print(f"[test] {raw_path} 없음 — HI 중요도 랭킹 플랏 스킵")
         return
     raw_json = json.loads(raw_path.read_text(encoding="utf-8"))
 
@@ -417,8 +417,8 @@ def _plot_hi_importance_ranking(run_dir: Path, figures_dir: Path, spec) -> None:
         ax_raw.set_yticks(y)
         ax_raw.set_yticklabels([c for c, _ in raw_sorted], fontsize=6.5)
         ax_raw.invert_yaxis()
-        ax_raw.set_xlabel("평균 중요도 점수 (시나리오 평균, rank/N 정규화)")
-        ax_raw.set_title(f"raw HI (n={n_raw}, 시나리오 {spec.n_scenarios}개 평균)", fontsize=10.5, fontweight="bold")
+        ax_raw.set_xlabel("평균 중요도 점수 (방향 평균, rank/N 정규화)")
+        ax_raw.set_title(f"raw HI (n={n_raw}, 방향 {spec.n_scenarios}개 평균)", fontsize=10.5, fontweight="bold")
         cat_handles = [plt.Line2D([0], [0], marker="s", color="w", markerfacecolor=col, markersize=8, label=cat)
                        for cat, col in _CATEGORY_COLORS.items()]
         ax_raw.legend(handles=cat_handles, loc="lower right", fontsize=7.5, title="카테고리", title_fontsize=7.5)
@@ -430,7 +430,7 @@ def _plot_hi_importance_ranking(run_dir: Path, figures_dir: Path, spec) -> None:
     out_path = figures_dir / "hi_importance_ranking.png"
     fig.savefig(out_path, dpi=150, bbox_inches="tight")
     plt.close(fig)
-    print(f"[test_p1] 저장: {out_path}")
+    print(f"[test] 저장: {out_path}")
 
 
 def _export_for_visualize(run_dir: Path, evaluator: SCREvaluator, test_modes: dict) -> None:
@@ -459,14 +459,14 @@ def _export_for_visualize(run_dir: Path, evaluator: SCREvaluator, test_modes: di
                         "cap_true_Ah", "cap_pred_Ah"])
             for i in range(len(p["cell_ids"])):
                 cap_init = float(p["cap_init_raw"][i])
-                soh_true = float(p["cap_true_raw"][i])
-                soh_pred = float(p["cap_pred_raw"][i])
+                soh_true = float(p["soh_true"][i])
+                soh_pred = float(p["soh_pred"][i])
                 w.writerow([p["cell_ids"][i], int(p["cycles"][i]), p["seg_names"][i],
                             soh_true, soh_pred, soh_true * cap_init, soh_pred * cap_init])
 
     _write_predictions_csv(predictions_dir / "test_predictions.csv", pred)
 
-    print(f"[test_p1] 평가 파일 저장: {metrics_dir}, {predictions_dir}")
+    print(f"[test] 평가 파일 저장: {metrics_dir}, {predictions_dir}")
 
 
 if __name__ == "__main__":

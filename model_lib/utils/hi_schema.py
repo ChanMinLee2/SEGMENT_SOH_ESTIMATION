@@ -101,5 +101,5 @@ def get_native_hi_cols() -> list[str]:
     return [f"{cat}_{key}" for cat, key in _iter_included_hi_keys()]
 
 
-N_HI: int = len(get_hi_cols_for_seg("dis_hi"))  # 기본 66. 제외 설정에 따라 65, 64, 63
+N_HI: int = len(get_native_hi_cols())  # 기본 66. 제외 설정에 따라 65, 64, 63
 

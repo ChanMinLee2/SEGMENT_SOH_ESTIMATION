@@ -53,21 +53,21 @@ import numpy as np
 import torch
 
 from utils.io_utils import save_config  # noqa: E402
-from utils.hi_schema import N_HI, get_hi_cols_for_seg, EXCLUDE_STAT_LEAK, EXCLUDE_DQDV_LEAK  # noqa: E402
+from utils.hi_schema import N_HI, get_hi_cols_for_seg, get_native_hi_cols, EXCLUDE_STAT_LEAK, EXCLUDE_DQDV_LEAK  # noqa: E402
 from utils.metrics import rmse as _rmse, r2 as _r2  # noqa: E402
 from utils.tqdm_utils import trange, write as tqdm_write  # noqa: E402
 from datasets.segment_dataset import build_datasets, FastTensorLoader  # noqa: E402
 from models.scr_model import SCRModel  # noqa: E402
 from training.scr_loss import SCRLoss  # noqa: E402
-from training.scr_trainer import L0LambdaScheduler  # noqa: E402
+from training.l0_scheduler import L0LambdaScheduler  # noqa: E402
 from common.scenario import get_segmenter  # noqa: E402
 
 # 게이트 확률 JSON 저장은 model_lib/utils/gate_io.py가 맡는다.
 from utils.gate_io import (  # noqa: E402
-    _save_scen_masks_to_json, _save_effective_regression_his,
+    save_scen_masks_to_json, save_effective_regression_his,
 )
 # 그림은 같은 폴더의 plot.py가 그린다.
-from plot import _plot_loss_curves, _plot_gate_probs  # noqa: E402
+from plot import plot_loss_curves, plot_gate_probs  # noqa: E402
 import parameters as P  # noqa: E402  실행 설정은 전부 여기서 읽는다
 
 # --output-dir 없이 단독 실행할 때만 쓰는 기본 위치다. run_pipeline.py의 P1V2_RUNS_DIR과 같은
@@ -209,7 +209,7 @@ def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace) -
     cfg = params.cfg
     tr_cfg = cfg["training"]
     if params.batch_size_override is not None:
-        print(f"[p1v2] batch_size 오버라이드: {tr_cfg['batch_size']} -> {params.batch_size_override}")
+        print(f"[train] batch_size 오버라이드: {tr_cfg['batch_size']} -> {params.batch_size_override}")
         tr_cfg["batch_size"] = params.batch_size_override
     train_loader = FastTensorLoader(data.train_ds, tr_cfg["batch_size"], shuffle=True)
     val_loader = FastTensorLoader(data.val_ds, tr_cfg["batch_size"], shuffle=False)
@@ -226,20 +226,20 @@ def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace) -
     loss_fn = SCRLoss(lambda_l0=loss_cfg["lambda_l0"],
                        l0_norm_constant=params.l0_norm_constant).to(params.device)
     if params.l0_norm_constant is not None:
-        print(f"[p1v2] l0-norm-constant 적용: _l0_penalty를 n_scenarios 대신 "
+        print(f"[train] l0-norm-constant 적용: _l0_penalty를 n_scenarios 대신 "
               f"{params.l0_norm_constant}로 나눔")
 
     if params.lambda_l0_override is not None:
         loss_cfg["lambda_l0"] = params.lambda_l0_override
-        print(f"[p1v2] lambda_l0_override: {params.lambda_l0_override} (yaml 값 무시)")
+        print(f"[train] lambda_l0_override: {params.lambda_l0_override} (P1_MODEL_CONFIG 값 대신 사용)")
 
     epochs = params.max_epochs_override if params.max_epochs_override is not None else tr_cfg["epochs"]
     if params.max_epochs_override is not None:
-        print(f"[p1v2] epochs 상한 오버라이드: {tr_cfg['epochs']} -> {epochs}")
+        print(f"[train] epochs 상한 오버라이드: {tr_cfg['epochs']} -> {epochs}")
     warmup_ep = tr_cfg.get("warmup_epochs", 10)
     if params.l0_warmup_epochs_override is not None:
         loss_cfg["lambda_l0_warmup_epochs"] = params.l0_warmup_epochs_override
-        print(f"[p1v2] l0_warmup_epochs_override: {params.l0_warmup_epochs_override} (yaml 값 무시)")
+        print(f"[train] l0_warmup_epochs_override: {params.l0_warmup_epochs_override} (P1_MODEL_CONFIG 값 대신 사용)")
     # lambda_l0 일정. loss_cfg["lambda_l0_schedule"]이 "delayed_warmup"이면 워밍업 동안 0이고
     # 그 뒤 증가 구간에 걸쳐 목표값까지 선형으로 오른다. "none"이거나 목표값이 0이면 처음부터 목표값이다.
     l0_scheduler = L0LambdaScheduler(target=loss_cfg["lambda_l0"], loss_cfg=loss_cfg)
@@ -299,7 +299,7 @@ def t5_define_output_paths(params: SimpleNamespace, data: SimpleNamespace, hyper
             Path(P.__file__).read_text(encoding="utf-8"), encoding="utf-8"
         )
     except OSError as e:
-        print(f"[p1v2] [경고] parameters_snapshot.txt 저장 실패(학습은 계속 진행): {e}")
+        print(f"[train] [경고] parameters_snapshot.txt 저장 실패(학습은 계속 진행): {e}")
     _early_summary = {
         "tag": params.tag, "seed": params.seed, "split_seed": params.split_seed,
         "lambda_l0_used": hyperparams.loss_cfg["lambda_l0"],
@@ -468,14 +468,14 @@ def t6_run_training_loop(params: SimpleNamespace, hyperparams: SimpleNamespace, 
         # patience가 0 이하면 조기종료를 하지 않는다.
         if params.patience > 0 and no_improve >= params.patience:
             best_ep_str = str(best_epoch + 1) if best_epoch >= 0 else "없음(한 번도 개선 안 됨)"
-            tqdm_write(f"[p1v2] 조기종료: epoch {epoch+1} (best epoch={best_ep_str}, "
+            tqdm_write(f"[train] 조기종료: epoch {epoch+1} (best epoch={best_ep_str}, "
                        f"{params.patience}에폭 연속 val_rmse/sat 개선 없음)")
             break
 
     # 선택이 한 번도 없었으면 마지막 에폭을 그대로 저장한다. 최대 에폭이 l0_fully_ramped_ep보다
     # 작아 후보 구간에 들어가지 못했거나 val_rmse가 NaN일 때 생긴다. 이때 best_sat은 inf로 남는다.
     if best_epoch < 0:
-        tqdm_write("[p1v2] 경고: L0 완전 램프 이후 구간에서 val_rmse/sat이 한 번도 개선되지 않음 — "
+        tqdm_write("[train] 경고: L0 완전 램프 이후 구간에서 val_rmse/sat이 한 번도 개선되지 않음 — "
                    "마지막으로 돈 에폭을 그대로 채택합니다(epochs를 늘리거나 beta_min을 더 낮춰보세요).")
         torch.save({"model_state": model.state_dict(), "epoch": epoch, "gate_saturation": sat,
                     "val_rmse": val_rmse_v}, ckpt_path)
@@ -503,16 +503,17 @@ def t7_save_results(params: SimpleNamespace, data: SimpleNamespace, hyperparams:
     model.load_state_dict(ckpt["model_state"])
     model.eval()
 
-    # HI 이름은 방향 이름을 접미사로 붙인 것이다. hi_cols_ref는 gate_probs.png의 막대 이름표용이다.
-    hi_cols_ref = get_hi_cols_for_seg("dis_hi")
+    # JSON의 HI 이름에는 방향 이름을 접미사로 붙인다. gate_probs.png의 막대 이름표(hi_cols_ref)는
+    # 접미사 없는 이름이다.
+    hi_cols_ref = get_native_hi_cols()
     hi_cols_by_seg = {s: get_hi_cols_for_seg(spec.scenario_names[s]) for s in range(spec.n_scenarios)}
-    _save_scen_masks_to_json(model, output_dir / "gates" / "regression_HIs.json", hi_cols_by_seg)
-    _save_effective_regression_his(model, output_dir / "gates" / "regression_effective_HIs.json", hi_cols_by_seg)
+    save_scen_masks_to_json(model, output_dir / "gates" / "regression_HIs.json", hi_cols_by_seg)
+    save_effective_regression_his(model, output_dir / "gates" / "regression_effective_HIs.json", hi_cols_by_seg)
 
-    _plot_gate_probs(
+    plot_gate_probs(
         model, output_dir / "gates" / "gate_probs.png", hi_cols_ref, params.scen_k,
     )
-    _plot_loss_curves(paths.log_path, output_dir / "logs" / "loss_curves.png")
+    plot_loss_curves(paths.log_path, output_dir / "logs" / "loss_curves.png")
 
     # config.yaml은 t5_define_output_paths가 이미 썼고 cfg는 그 뒤로 바뀌지 않는다.
     # selected_epoch는 0부터 센 값이다. train_log_v2.csv의 epoch 열은 1부터 센다.
@@ -527,8 +528,8 @@ def t7_save_results(params: SimpleNamespace, data: SimpleNamespace, hyperparams:
         "l0_norm_constant": params.l0_norm_constant,
     }
     (output_dir / "p1v2_summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"\n[p1v2] 선택된 epoch={loop.best_epoch} (gate_saturation={loop.best_sat:.4f})")
-    print(f"[p1v2] run dir: {output_dir}")
+    print(f"\n[train] 선택된 epoch={loop.best_epoch} (gate_saturation={loop.best_sat:.4f})")
+    print(f"[train] run dir: {output_dir}")
 
 
 def main() -> None:

@@ -2,8 +2,8 @@
 
 6_eval/test.py가 SCREvaluator를 만들어 쓴다.
   evaluate_oracle        : 예측하고 전체 지표와 방향별·데이터셋별 지표를 계산한다.
-  _plot_scatter          : figures/scatter_*.png (예측 대 정답 산점도).
-  _plot_capacity_curves  : figures/capacity_curve_*.png (대표 셀의 용량 곡선과 오차).
+  plot_scatter          : figures/scatter_*.png (예측 대 정답 산점도).
+  plot_capacity_curves  : figures/capacity_curve_*.png (대표 셀의 용량 곡선과 오차).
 metrics.json과 predictions/ 파일은 test.py가 직접 쓴다.
 
 각 세그먼트는 자기 방향의 게이트를 지난다. 결과 dict의 "oracle" 키는 metrics.json의
@@ -83,33 +83,33 @@ class SCREvaluator:
         """ds 전체를 예측한다. 각 세그먼트는 자기 방향(scen_idx)의 게이트를 지난다.
 
         Returns:
-            예측·정답 SOH 비율(cap_pred_raw, cap_true_raw)과 샘플별 메타데이터를 담은 dict.
-            키 이름의 _raw는 옛 형식에 맞춰 남긴 것이고 값은 Ah가 아니라 SOH 비율이다.
+            예측·정답 SOH 비율(soh_pred, soh_true)과 샘플별 메타데이터를 담은 dict.
+            cap_init_raw만 Ah 단위다.
         """
         loader = DataLoader(ds, batch_size=batch_size, shuffle=False, collate_fn=_collate)
         self.model.eval()
 
-        preds_norm, trues_norm = [], []
+        preds, trues = [], []
         scen_idxs, directions = [], []
 
         for batch in loader:
             batch_d = {k: v.to(self.device) for k, v in batch.items()}
             out = self.model(batch_d)
 
-            preds_norm.append(out["cap_pred"].cpu().numpy())
-            trues_norm.append(batch["target"].numpy())
+            preds.append(out["cap_pred"].cpu().numpy())
+            trues.append(batch["target"].numpy())
             scen_idxs.append(batch_d["scen_idx"].cpu().numpy())
             directions.append(batch["direction"].numpy())
 
-        preds_norm   = np.concatenate(preds_norm)
-        trues_norm   = np.concatenate(trues_norm)
+        preds   = np.concatenate(preds)
+        trues   = np.concatenate(trues)
         scen_idxs     = np.concatenate(scen_idxs)
         directions   = np.concatenate(directions)
 
         # 타깃이 SOH 비율이라 역변환이 필요 없다. 모델 출력을 그대로 담는다.
         return {
-            "cap_pred_raw":  preds_norm,   # SOH 비율
-            "cap_true_raw":  trues_norm,   # SOH 비율
+            "soh_pred":  preds,   # SOH 비율
+            "soh_true":  trues,   # SOH 비율
             "cap_init_raw":  ds.cap_init_raw,  # 샘플별 Ah. SOH를 Ah로 되돌릴 때 쓴다
             "scen_idx":       scen_idxs,
             "direction":     directions,
@@ -143,7 +143,7 @@ class SCREvaluator:
 
     def _capacity_metrics(self, p: dict) -> dict:
         """전체 샘플의 SOH 비율 지표(rmse, mae, r2, mape)를 계산한다."""
-        m = compute_metrics(p["cap_true_raw"], p["cap_pred_raw"])
+        m = compute_metrics(p["soh_true"], p["soh_pred"])
         return {k: float(v) for k, v in m.items()}
 
     def _compute_breakdown(self, p: dict) -> dict:
@@ -151,7 +151,7 @@ class SCREvaluator:
 
         샘플이 2개 이상인 묶음만 넣는다.
         """
-        t, pred = p["cap_true_raw"], p["cap_pred_raw"]
+        t, pred = p["soh_true"], p["soh_pred"]
         d = p["direction"]
 
         out: dict = {}
@@ -175,12 +175,12 @@ class SCREvaluator:
     # ------------------------------------------------------------------
     # Scatter plot
     # ------------------------------------------------------------------
-    def _plot_scatter(self, pred_dict: dict, tag: str = "test") -> None:
+    def plot_scatter(self, pred_dict: dict, tag: str = "test") -> None:
         """예측 대 정답 SOH 산점도를 figures_dir/scatter_{tag}.png로 저장한다."""
         if not _HAS_MPL:
             return
-        p = pred_dict["cap_pred_raw"]
-        t = pred_dict["cap_true_raw"]
+        p = pred_dict["soh_pred"]
+        t = pred_dict["soh_true"]
 
         fig, ax = plt.subplots(figsize=(5, 5))
         ax.scatter(t, p, s=5, alpha=0.4)
@@ -216,8 +216,8 @@ class SCREvaluator:
             return None
 
         cap_init_ah = pred_dict["cap_init_raw"]                  # 샘플별 Ah
-        cap_true    = pred_dict["cap_true_raw"] * cap_init_ah    # SOH→Ah
-        cap_pred    = pred_dict["cap_pred_raw"] * cap_init_ah    # SOH→Ah
+        cap_true    = pred_dict["soh_true"] * cap_init_ah    # SOH→Ah
+        cap_pred    = pred_dict["soh_pred"] * cap_init_ah    # SOH→Ah
         return {
             "cyc":  np.array(pred_dict["cycles"])[sel],
             "true": cap_true[sel],
@@ -291,7 +291,7 @@ class SCREvaluator:
         ax_rel.set_title(f"{dir_name} — relative error (%)")
         ax_rel.legend(fontsize=7, ncol=2)
 
-    def _plot_capacity_curves(self, pred_dict: dict) -> None:
+    def plot_capacity_curves(self, pred_dict: dict) -> None:
         """대표 셀마다 2행(충전/방전) × 3열(용량/절대 오차/상대 오차) 그림을 저장한다.
 
         셀 데이터는 _extract_cell_series가 뽑고, 방향 하나의 패널 세 개는

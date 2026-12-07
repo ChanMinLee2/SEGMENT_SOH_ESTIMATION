@@ -1,9 +1,9 @@
 """Step 5(train.py)가 학습 뒤에 그리는 그림 두 가지.
 
-_plot_loss_curves: train_log_v2.csv의 손실 항(mse, l0)과 꺼진 HI 개수를 에폭별로 그린다.
-_plot_gate_probs : 방향 게이트(충전, 방전)마다 gate_prob를 큰 순서로 늘어놓은 막대를 그린다.
+plot_loss_curves: train_log_v2.csv의 손실 항(mse, l0)과 꺼진 HI 개수를 에폭별로 그린다.
+plot_gate_probs : 방향 게이트(충전, 방전)마다 gate_prob를 큰 순서로 늘어놓은 막대를 그린다.
 
-train.py가 `from plot import _plot_loss_curves, _plot_gate_probs`로 가져다 쓴다.
+train.py가 `from plot import plot_loss_curves, plot_gate_probs`로 가져다 쓴다.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from pathlib import Path
 from models.scr_model import SCRModel
 
 
-def _plot_loss_curves(log_path: Path, output_path: Path) -> None:
+def plot_loss_curves(log_path: Path, output_path: Path) -> None:
     """학습 로그를 읽어 손실 항의 에폭별 추이를 한 줄짜리 그림으로 저장한다.
 
     그림 구성:
@@ -90,7 +90,7 @@ def _plot_loss_curves(log_path: Path, output_path: Path) -> None:
     print(f"[train] Saved loss curve plot → {output_path}")
 
 
-def _plot_gate_probs(
+def plot_gate_probs(
     model: SCRModel,
     output_path: Path,
     hi_cols_ref: list[str],
@@ -102,7 +102,7 @@ def _plot_gate_probs(
     model.scen_gates는 방향 게이트 목록이다. 이름은 체크포인트 키에 맞춰 남긴 옛 형식이다.
 
     Args:
-        hi_cols_ref: HI 인덱스 순서의 이름 목록. 막대 이름표에 쓴다.
+        hi_cols_ref: HI 인덱스 순서의 이름 목록(방향 접미사 없음). 막대 이름표에 쓴다.
         scen_k: 빨간 기준선을 그을 순위. 상위 scen_k개의 경계를 보여 줄 뿐 선택에는 쓰이지 않는다.
     """
     try:
@@ -117,7 +117,7 @@ def _plot_gate_probs(
     gates_info = []
     seg_names = model.spec.scenario_names
     for s in range(model.n_scenarios):
-        gates_info.append((f"Scen: {seg_names[s]}", model.scen_gates[s], scen_k, "seagreen"))
+        gates_info.append((f"Direction: {seg_names[s]}", model.scen_gates[s], scen_k, "seagreen"))
 
     n_plots = len(gates_info)
     fig, axes = plt.subplots(1, n_plots, figsize=(5.5 * n_plots, 4.5), squeeze=False)
@@ -140,11 +140,9 @@ def _plot_gate_probs(
         ax.set_ylabel("gate_prob", fontsize=8)
         ax.set_ylim(0, 1.05)
         ax.legend(fontsize=7)
-        # 상위 5개 막대에 HI 이름을 적는다. 이름 끝의 세그먼트 접미사는 떼어 낸다.
+        # 상위 5개 막대에 HI 이름을 적는다.
         for rank in range(min(5, len(sorted_idx))):
-            hi_name = hi_cols_ref[sorted_idx[rank]]
-            short   = hi_name.split("_dis_hi")[0].split("_chg_lo")[0]
-            ax.text(rank, sorted_prob[rank] + 0.01, short,
+            ax.text(rank, sorted_prob[rank] + 0.01, hi_cols_ref[sorted_idx[rank]],
                     rotation=90, fontsize=5, ha="center", va="bottom")
 
     fig.suptitle("Gate Probability by HI (sorted desc)", fontsize=13, fontweight="bold")

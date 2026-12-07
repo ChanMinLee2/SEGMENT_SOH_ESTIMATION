@@ -585,8 +585,8 @@ def main():
     parser.add_argument("--dataset",  default=P.ACTIVE_DATASET,
                         choices=["mit", "hust", "tju", "calce", "all"],
                         help="처리할 데이터셋 (parameters.py 기본 "
-                             f"{P.ACTIVE_DATASET!r}). TJU/CALCE는 2026-09-05 추가 — "
-                             "필터 로직 자체는 스키마 기반이라 데이터셋 무관하게 그대로 재사용된다.")
+                             f"{P.ACTIVE_DATASET!r}). "
+                             "필터는 스키마 기반이라 네 데이터셋에 같은 로직을 쓴다.")
     parser.add_argument("--workers",  type=int,
                         default=min(P.ACTIVE_WORKERS, os.cpu_count() or 1),
                         help=f"병렬 프로세스 수 (parameters.py 기본 "

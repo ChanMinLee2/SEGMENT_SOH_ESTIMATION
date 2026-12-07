@@ -445,8 +445,8 @@ def _load_raw_dataframe(data_cfg: dict, spec: ScenarioSpec | None) -> pd.DataFra
             f"[dataset] native seg pkl 디렉터리가 없습니다: {seg_dir}\n"
             f"  이 axis/config 조합은 아직 Step4(네이티브 세그먼트 추출, 4_hi_analysis/"
             f"hi_correlation.py 또는 run_pipeline.py 4)를 실행하지 않은 것으로 보입니다.\n"
-            f"  wide(사이클 단위) pkl에는 세그먼트별 HI가 더 이상 저장되지 않으므로 "
-            f"(2026-08-18 이후) wide pkl로부터 재구성해 계속 진행할 수 없습니다 — "
+            f"  wide(사이클 단위) pkl에는 세그먼트별 HI가 없어 "
+            f"wide pkl로부터 재구성해 계속 진행할 수 없습니다 — "
             f"data_dir/datasets 설정 문제가 아니라 Step4 추출 여부를 먼저 확인하세요."
         )
     df = load_dataset_native_seg(seg_dir, datasets_list, wide_dir, spec=spec)
@@ -570,7 +570,7 @@ def _apply_train_cycle_frac(train_df: pd.DataFrame, data_cfg: dict, seed: int) -
     train_df = subsample_cycles_per_cell(train_df, frac=train_cycle_frac, seed=seed)
     print(f"[dataset] train_cycle_frac={train_cycle_frac} 적용 — "
           f"train 세그먼트 {n_before:,} -> {len(train_df):,}개로 축소 (cycle 단위, "
-          f"zone 다양성은 유지)")
+          f"사이클 안의 세그먼트 위치 구성은 유지)")
     return train_df
 
 

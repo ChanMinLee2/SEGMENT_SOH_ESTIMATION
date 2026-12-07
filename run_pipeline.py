@@ -52,8 +52,8 @@ STEPS = [
     (3, "무결성 검사",             "3_integrity/check_integrity.py",   [],                   True),
     # Step 4는 추출, 상관 분석, 플롯을 한 프로세스에서 처리한다. CLI 인자를 받지 않는다.
     (4, "HI 상관 분석",            "4_hi_analysis/hi_correlation.py",  [],                   False),
-    (5, "SCR Phase 1 학습(v4)",    "5_train/train.py",     [], False),
-    (6, "Phase 1 평가",           "6_eval/test.py", [], False),
+    (5, "모델 학습",               "5_train/train.py",                 [],                   False),
+    (6, "모델 평가",               "6_eval/test.py",                   [],                   False),
 ]
 N_STEPS = max(s[0] for s in STEPS)  # 마지막 스텝 번호
 
@@ -153,7 +153,7 @@ def main():
     """스텝 범위를 정하고, 선택된 스텝을 순서대로 실행한다."""
     # CLI는 스텝 범위만 받는다.
     parser = argparse.ArgumentParser(
-        description="LFP SOH 파이프라인 실행기 (데이터 전처리 → Phase 1 통합 학습/평가)",
+        description="LFP SOH 파이프라인 실행기 (데이터 전처리 → 학습 → 평가)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="스텝 목록:\n" + "\n".join(
             f"  {n}  {name}" for n, name, _, _, _ in STEPS
@@ -254,7 +254,7 @@ def main():
                 step_extra += ["--run-dir", run_src]
                 print(f"\n  → run-dir (평가 대상): {run_src}")
             else:
-                print("\n  [경고] Phase 1 run 디렉터리를 찾을 수 없습니다. "
+                print("\n  [경고] 평가할 run 폴더를 찾을 수 없습니다. "
                       "--run-dir을 직접 지정하려면 6_eval/test.py를 따로 실행하세요.")
 
         # 학습과 평가는 같은 N_HI를 써야 한다. N_HI는 환경변수 두 개로 정해지는데,
@@ -271,7 +271,7 @@ def main():
 
         if num == 5:
             if ok:
-                print(f"  → Phase 1 run dir: {p1_run_dir}")
+                print(f"  → run dir: {p1_run_dir}")
             else:
                 print(f"  [경고] Step 5 실패 — run dir({p1_run_dir})에 체크포인트가 없을 수 있습니다.")
 

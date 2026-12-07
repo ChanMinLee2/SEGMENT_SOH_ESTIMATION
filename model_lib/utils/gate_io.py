@@ -1,8 +1,8 @@
 """SCRModel의 방향 게이트 상태를 JSON으로 저장한다.
 
 5_train/train.py가 학습이 끝난 뒤 부른다.
-  _save_scen_masks_to_json        : 방향별 gate_prob 순위 전체 (gates/regression_HIs.json).
-  _save_effective_regression_his  : 방향별로 실제 열린 HI (gates/regression_effective_HIs.json).
+  save_scen_masks_to_json        : 방향별 gate_prob 순위 전체 (gates/regression_HIs.json).
+  save_effective_regression_his  : 방향별로 실제 열린 HI (gates/regression_effective_HIs.json).
 
 JSON 키의 seg_{s}와 함수 이름의 scen은 저장 형식에 맞춰 남긴 옛 이름이다. s는 방향 번호다
 (0=충전, 1=방전). 게이트 그림은 5_train/plot.py가 그린다.
@@ -24,7 +24,7 @@ def _ranked_indices(gate) -> tuple[list[int], list[float]]:
     return sorted_idx, sorted_prob
 
 
-def _save_scen_masks_to_json(
+def save_scen_masks_to_json(
     model: SCRModel,
     json_path: Path,
     hi_cols_by_seg: dict[int, list[str]],
@@ -48,10 +48,10 @@ def _save_scen_masks_to_json(
     json_path.parent.mkdir(parents=True, exist_ok=True)
     json_path.write_text(json.dumps(out, indent=2, ensure_ascii=False))
     n_hi_out = len(next(iter(hi_cols_by_seg.values())))
-    print(f"[train] Saved scen HI ranking → {json_path}  (시나리오별 {n_hi_out}개 랭킹)")
+    print(f"[train] Saved scen HI ranking → {json_path}  (방향별 {n_hi_out}개 랭킹)")
 
 
-def _save_effective_regression_his(
+def save_effective_regression_his(
     model: SCRModel,
     json_path: Path,
     hi_cols_by_seg: dict[int, list[str]],
@@ -71,4 +71,4 @@ def _save_effective_regression_his(
     json_path.parent.mkdir(parents=True, exist_ok=True)
     json_path.write_text(json.dumps(out, indent=2, ensure_ascii=False))
     counts = [int(eff[s].sum().item()) for s in range(model.n_scenarios)]
-    print(f"[train] Saved effective regression HIs → {json_path}  (mode={mode}, 시나리오별 {counts}개)")
+    print(f"[train] Saved effective regression HIs → {json_path}  (mode={mode}, 방향별 {counts}개)")

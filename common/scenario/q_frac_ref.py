@@ -79,7 +79,7 @@ class QFracRefSegmenter(Segmenter):
         if n_seg is None:
             bad.append("n_seg 없음(존 배치)")
         if bad:
-            raise ValueError("q_frac_ref: 레거시 축 설정은 R7에서 제거됨 — " + "; ".join(bad)
+            raise ValueError("q_frac_ref: 지원하지 않는 레거시 축 설정 — " + "; ".join(bad)
                              + ". 지금 설정은 n_seg + tile_scope='full' + assign='none' + noise_mode='ou'.")
         if int(n_seg) < 1:
             raise ValueError(f"q_frac_ref: n_seg는 1 이상이어야 합니다. 현재 n_seg={n_seg}")

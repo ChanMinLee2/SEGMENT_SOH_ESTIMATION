@@ -202,13 +202,23 @@ STAGE_SPEC: dict[str, dict] = {
         param_keys=[], cfg_keys=[], log_cols=[], summary_keys=[], files_gone=[], metrics_gone=[],
         split_json_gone=[],
     ),
+    "R12": dict(
+        title="논문 용어에 맞춘 이름(게이트·회귀기·SOH): SCR·cap_heads·P1 계열 식별자와 모듈 이름",
+        tokens=["SCRModel", "SCRLoss", "SCREvaluator", "scr_model", "scr_loss", "scr_evaluator", "cap_heads",
+                "build_cap_head", "\"cap_pred\"", "P1_MODEL_CONFIG", "ACTIVE_P1_TAG", "_latest_p1v2_run_dir",
+                "Phase1", "[p1v2:"],
+        removed_paths=["model_lib/models/scr_model.py", "model_lib/models/cap_heads.py",
+                       "model_lib/training/scr_loss.py", "model_lib/evaluation/scr_evaluator.py"],
+        param_keys=["P1_MODEL_CONFIG", "ACTIVE_P1_TAG"], cfg_keys=[], log_cols=[], summary_keys=[], files_gone=[],
+        metrics_gone=[], split_json_gone=[],
+    ),
 }
 
 STEPS_EXPECTED = {
     "R0": [1, 2, 3, 4, 5, 6, 7, 8, 9], "R1": [1, 2, 3, 4, 5, 6, 7, 8, 9], "R2": [1, 2, 3, 4, 5, 6, 8, 9],
     "R3": [1, 2, 3, 4, 5, 8, 9], "R4": [1, 2, 3, 4, 8, 9], "R5": [1, 2, 3, 4, 8, 9], "R6": [1, 2, 3, 4, 5, 6],
     "R7": [1, 2, 3, 4, 5, 6], "R8": [1, 2, 3, 4, 5, 6], "R9": [1, 2, 3, 4, 5, 6], "R10": [1, 2, 3, 4, 5, 6],
-    "R11": [1, 2, 3, 4, 5, 6],
+    "R11": [1, 2, 3, 4, 5, 6], "R12": [1, 2, 3, 4, 5, 6],
 }
 
 
@@ -332,13 +342,13 @@ def group_S(stage: str, R: Results) -> None:
     left = [p for p in paths if (L.ROOT / p).exists()]
     R.add("S3", f"삭제 대상 {len(paths)}개 부재", not left, ", ".join(left)) if paths else None
 
-    # S4 parameters 키 부재(최상위 이름 + P1_MODEL_CONFIG 중첩 키)
+    # S4 parameters 키 부재(최상위 이름 + MODEL_CONFIG 중첩 키)
     keys = cum(stage, "param_keys")
     cfg_keys = cum(stage, "cfg_keys")
     if keys or cfg_keys:
         code = ("import json, parameters as P; "
                 "print(json.dumps({'names': [k for k in dir(P) if k.isupper() or k.startswith(('ACTIVE_','FIXED_'))],"
-                " 'cfg': P.P1_MODEL_CONFIG, 'file': P.__file__}, default=str))")
+                " 'cfg': P.MODEL_CONFIG, 'file': P.__file__}, default=str))")
         out = subprocess.run([L.PY, "-c", code], cwd=str(L.ROOT), capture_output=True, text=True, encoding="utf-8",
                              env=L.base_env())
         try:
@@ -346,7 +356,7 @@ def group_S(stage: str, R: Results) -> None:
             left_k = [k for k in keys if k in info["names"]]
             flat = _flatten(info["cfg"])
             left_c = [k for k in cfg_keys if any(f == k or f.startswith(k + ".") for f in flat)]
-            R.add("S4", f"parameters 키 {len(keys)}개 + P1_MODEL_CONFIG 키 {len(cfg_keys)}개 부재",
+            R.add("S4", f"parameters 키 {len(keys)}개 + MODEL_CONFIG 키 {len(cfg_keys)}개 부재",
                   not left_k and not left_c, ", ".join(left_k + left_c))
         except Exception as e:  # noqa: BLE001
             R.add("S4", "parameters 키 부재", False, f"parameters import 실패: {out.stderr[-300:] or e}")
@@ -720,7 +730,7 @@ for e in S.build(list(S.CELLS), list(S.DATASETS), [42]):
     ns = {}
     exec(compile(txt, "parameters.py", "exec"), ns)
     res["patch"].append({"tag": e["tag"], "ok": ns["ACTIVE_LAMBDA_L0_OVERRIDE"] == e["lambda_l0"]
-                         and ns["ACTIVE_P1_TAG"] == e["tag"] and ns["FIXED_CANONICAL_DATASETS"] == [e["ds"]]
+                         and ns["ACTIVE_RUN_TAG"] == e["tag"] and ns["FIXED_CANONICAL_DATASETS"] == [e["ds"]]
                          and ns["ACTIVE_FROM_STEP"] == S.TRAIN_FROM_STEP})
 import _lib as L
 for run in L.STAGE0_RUNS:

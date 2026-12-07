@@ -27,8 +27,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _lib as L  # noqa: E402
 
 from utils.hi_schema import N_HI  # noqa: E402
-from models.scr_model import SCRModel  # noqa: E402
-from training.scr_loss import SCRLoss  # noqa: E402
+from models.gated_soh_model import GatedSOHModel  # noqa: E402
+from training.loss import GatedSOHLoss  # noqa: E402
 from common.scenario import get_segmenter  # noqa: E402
 
 torch.set_num_threads(4)
@@ -44,18 +44,18 @@ def _spec(cfg: dict):
     return get_segmenter(ax, {ax: cfg["scenario"]["axis_config"]}).get_spec()
 
 
-def build_model(model_cfg: dict, spec) -> SCRModel:
+def build_model(model_cfg: dict, spec) -> GatedSOHModel:
     kw = dict(d_probe=model_cfg.get("d_probe", 64), d_head=model_cfg["d_head"], dropout=model_cfg["dropout"],
               spec=spec, model_cfg=dict(model_cfg))
-    return SCRModel(**_filtered(SCRModel.__init__, kw))
+    return GatedSOHModel(**_filtered(GatedSOHModel.__init__, kw))
 
 
-def build_loss(model: SCRModel, **kw) -> SCRLoss:
+def build_loss(model: GatedSOHModel, **kw) -> GatedSOHLoss:
     base = dict(lambda_scen=0.0, lambda_l0=1e-3)
     base.update(kw)
     if getattr(model, "hl_gauss", False):
         base.update(hl_edges=model.hl_edges.cpu(), hl_sigma=model.hl_sigma_cfg, hl_scale=model.hl_scale_cfg)
-    return SCRLoss(**_filtered(SCRLoss.__init__, base))
+    return GatedSOHLoss(**_filtered(GatedSOHLoss.__init__, base))
 
 
 def synth_batch(spec, B: int = 96) -> dict:
@@ -146,8 +146,8 @@ def unit_probe(base_cfg: dict, spec, stage: str = "R0") -> dict:
             "param_names": sorted(params), "params": params,
             "buffers": sorted(k for k, _ in model.named_buffers()),
             "state_keys": sorted(model.state_dict().keys()),
-            "train_cap_pred": out["cap_pred"].detach().clone(),
-            "eval_cap_pred": out_eval["cap_pred"].detach().clone(),
+            "train_cap_pred": out["soh_pred"].detach().clone(),
+            "eval_cap_pred": out_eval["soh_pred"].detach().clone(),
             "scen_z_train": out["scen_z"].detach().clone(),
             "out_keys": sorted(out.keys()),
             "loss": {k: float(losses[k].detach()) for k in ("total", "mse", "l0")},

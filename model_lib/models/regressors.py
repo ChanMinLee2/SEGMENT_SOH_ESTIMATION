@@ -1,15 +1,15 @@
-"""용량 회귀 헤드와 그 팩토리.
+"""회귀기(regressor)와 그 팩토리.
 
-build_cap_head()가 model_cfg["regression_model"] 값으로 헤드를 고른다.
-parameters.py의 P1_MODEL_CONFIG는 transformer를 쓴다.
+build_regressor()가 model_cfg["regression_model"] 값으로 회귀기를 고른다.
+parameters.py의 MODEL_CONFIG는 transformer를 쓴다.
 
-지원 헤드:
+지원 회귀기:
   mlp            : MLP. 은닉층 구성은 mlp_hidden_dims로 정한다.
   transformer    : Transformer Encoder. HI 토큰과 메타 토큰을 입력으로 쓴다.
   i_transformer  : Inverted Transformer. 입력 피처 하나하나가 토큰이다.
   resnet_tab     : 표 데이터용 ResNet (Gorishniy et al., NeurIPS 2021).
 
-모든 헤드의 입력은 (B, N_HI + 2)다. 방향 게이트를 통과한 HI N_HI개 뒤에 direction과
+모든 회귀기의 입력은 (B, N_HI + 2)다. 방향 게이트를 통과한 HI N_HI개 뒤에 direction과
 cap_init이 붙는다. 출력은 (B,) SOH 비율이다.
 """
 
@@ -27,8 +27,8 @@ _HEAD_IN = N_HI + 1 + 1  # HI 블록 + direction + cap_init
 # 1. MLP (baseline)
 # ---------------------------------------------------------------------------
 
-class MLPHead(nn.Module):
-    """은닉층 구성을 바꿀 수 있는 MLP 헤드.
+class MLPRegressor(nn.Module):
+    """은닉층 구성을 바꿀 수 있는 MLP 회귀기.
 
     mlp_hidden_dims가 None이면 [d_head, d_head // 2] 두 층을 쓴다.
     [256, 128, 64]처럼 주면 그 폭대로 층을 쌓는다.
@@ -64,8 +64,8 @@ class MLPHead(nn.Module):
 # 2. Transformer
 # ---------------------------------------------------------------------------
 
-class TransformerHead(nn.Module):
-    """입력을 의미 단위 토큰으로 나눠 Transformer Encoder에 넣는 헤드.
+class TransformerRegressor(nn.Module):
+    """입력을 의미 단위 토큰으로 나눠 Transformer Encoder에 넣는 회귀기.
 
     기본 토큰은 두 개다.
       HI 토큰   : 방향 게이트를 통과한 HI 블록 (N_HI차원)
@@ -156,8 +156,8 @@ class TransformerHead(nn.Module):
 # 3. Inverted Transformer
 # ---------------------------------------------------------------------------
 
-class ITransformerHead(nn.Module):
-    """입력 피처 하나하나를 토큰으로 쓰는 Inverted Transformer 헤드 (Liu et al., ICLR 2024 방식).
+class ITransformerRegressor(nn.Module):
+    """입력 피처 하나하나를 토큰으로 쓰는 Inverted Transformer 회귀기 (Liu et al., ICLR 2024 방식).
 
     HI N_HI개와 direction, cap_init을 각각 스칼라 토큰으로 보고 피처 간 self-attention을 한다.
     각 토큰은 스칼라 값의 선형 투영(1→d_model)에 학습되는 피처 ID 임베딩을 더한 것이다.
@@ -221,8 +221,8 @@ class _ResBlock(nn.Module):
         return x + self.net(x)
 
 
-class ResNetTabHead(nn.Module):
-    """표 데이터용 ResNet 헤드 (Gorishniy et al., NeurIPS 2021).
+class ResNetTabRegressor(nn.Module):
+    """표 데이터용 ResNet 회귀기 (Gorishniy et al., NeurIPS 2021).
 
     구조:
       Linear(head_in → d) → [_ResBlock × n_blocks] → LN → ReLU → Linear(d → 1)
@@ -266,13 +266,13 @@ class ResNetTabHead(nn.Module):
 # 팩토리
 # ---------------------------------------------------------------------------
 
-def build_cap_head(model_cfg: dict, d_head: int = 128, dropout: float = 0.1) -> nn.Module:
-    """model_cfg["regression_model"]에 맞는 회귀 헤드를 만든다.
+def build_regressor(model_cfg: dict, d_head: int = 128, dropout: float = 0.1) -> nn.Module:
+    """model_cfg["regression_model"]에 맞는 회귀기를 만든다.
 
-    키가 없으면 MLPHead를 만든다. 이름의 대소문자와 하이픈/밑줄 차이는 무시한다.
+    키가 없으면 MLPRegressor를 만든다. 이름의 대소문자와 하이픈/밑줄 차이는 무시한다.
 
     Args:
-        model_cfg: 설정의 model 섹션(parameters.py의 P1_MODEL_CONFIG["model"]).
+        model_cfg: 설정의 model 섹션(parameters.py의 MODEL_CONFIG["model"]).
         d_head: MLP 은닉 폭, Transformer의 d_model, ResNet 블록 폭으로 쓴다.
         dropout: dropout 비율.
 
@@ -286,11 +286,11 @@ def build_cap_head(model_cfg: dict, d_head: int = 128, dropout: float = 0.1) -> 
     d_ff     = model_cfg.get("tr_d_ff",     d_head * 2)
 
     if rtype == "mlp":
-        return MLPHead(d_head=d_head, dropout=dropout,
+        return MLPRegressor(d_head=d_head, dropout=dropout,
                        mlp_hidden_dims=model_cfg.get("mlp_hidden_dims"))
 
     if rtype == "transformer":
-        return TransformerHead(
+        return TransformerRegressor(
             d_model=d_head, n_heads=n_heads,
             n_layers=n_layers, d_ff=d_ff, dropout=dropout,
             hi_tokens=model_cfg.get("tr_hi_tokens", "block"),
@@ -299,13 +299,13 @@ def build_cap_head(model_cfg: dict, d_head: int = 128, dropout: float = 0.1) -> 
         )
 
     if rtype in ("i_transformer", "itransformer"):
-        return ITransformerHead(
+        return ITransformerRegressor(
             d_model=d_head, n_heads=n_heads,
             n_layers=n_layers, d_ff=d_ff, dropout=dropout,
         )
 
     if rtype == "resnet_tab":
-        return ResNetTabHead(
+        return ResNetTabRegressor(
             d=d_head,
             d_hidden_factor=model_cfg.get("resnet_d_hidden_factor", 2.0),
             n_blocks=model_cfg.get("resnet_n_blocks", 4),

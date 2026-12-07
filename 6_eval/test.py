@@ -62,8 +62,8 @@ import parameters as P  # noqa: E402  장치, 대표 셀, 체크포인트 오버
 from utils.io_utils import load_config  # noqa: E402
 from utils.legacy_config import check_config, check_summary  # noqa: E402
 from datasets.segment_dataset import build_datasets  # noqa: E402
-from models.scr_model import SCRModel  # noqa: E402
-from evaluation.scr_evaluator import SCREvaluator  # noqa: E402
+from models.gated_soh_model import GatedSOHModel  # noqa: E402
+from evaluation.evaluator import SOHEvaluator  # noqa: E402
 from common.scenario import get_segmenter  # noqa: E402
 
 
@@ -169,16 +169,16 @@ def _build_dataset(cfg: dict) -> SimpleNamespace:
 
 
 def _build_and_load_model(cfg: dict, data: SimpleNamespace,
-                           device: torch.device, ckpt: dict) -> SCRModel:
-    """cfg와 spec으로 SCRModel을 만들고 체크포인트 가중치를 실어 평가 모드로 둔다.
+                           device: torch.device, ckpt: dict) -> GatedSOHModel:
+    """cfg와 spec으로 GatedSOHModel을 만들고 체크포인트 가중치를 실어 평가 모드로 둔다.
 
     키가 하나라도 맞지 않으면 오류가 난다(strict=True). 가중치 키의 scen_gates는 방향 게이트다.
     이름은 체크포인트 형식에 맞춰 남긴 옛 형식이다.
     """
-    # 회귀 헤드 종류(regression_model)는 cfg["model"]의 값을 그대로 쓴다.
+    # 회귀기 종류(regression_model)는 cfg["model"]의 값을 그대로 쓴다.
     p1_model_cfg = dict(cfg["model"])
 
-    model = SCRModel(
+    model = GatedSOHModel(
         d_head=cfg["model"]["d_head"], dropout=cfg["model"]["dropout"],
         spec=data.spec, model_cfg=p1_model_cfg,
     ).to(device)
@@ -187,7 +187,7 @@ def _build_and_load_model(cfg: dict, data: SimpleNamespace,
     return model
 
 
-def _run_evaluation(model: SCRModel, device: torch.device, data: SimpleNamespace,
+def _run_evaluation(model: GatedSOHModel, device: torch.device, data: SimpleNamespace,
                      cfg: dict, run_dir: Path) -> SimpleNamespace:
     """시험 셀을 평가하고 run 폴더의 figures/에 그림을 저장한다.
 
@@ -201,7 +201,7 @@ def _run_evaluation(model: SCRModel, device: torch.device, data: SimpleNamespace
     print(f"[test] rep_cells: {rep_cells}")
 
     figures_dir = run_dir / "figures"
-    evaluator = SCREvaluator(
+    evaluator = SOHEvaluator(
         model=model, device=device,
         figures_dir=figures_dir, rep_cells=rep_cells,
     )
@@ -331,7 +331,7 @@ def _plot_error_heatmaps(pred_dict: dict, spec, figures_dir: Path, tag: str = "t
         _render_error_heatmap(
             x_jittered, y_edges, cap_true, err, x_edges1, sigma=(3, 1.5),
             figsize=(max(6, n_scen * 1.4), 6), xlabel="", xticks=xticks1,
-            title=f"SCR {tag} — mean |error| ({unit}), interpolated: scenario x capacity",
+            title=f"{tag} — mean |error| ({unit}), interpolated: direction x capacity",
             cbar_label=cbar_label,
             out_path=figures_dir / f"error_heatmap_capacity_scenario{suffix}_{tag}.png",
             vmax=vmax,
@@ -339,7 +339,7 @@ def _plot_error_heatmaps(pred_dict: dict, spec, figures_dir: Path, tag: str = "t
         _render_error_heatmap(
             cycles, y_edges, cap_true, err, x_edges2, sigma=3,
             figsize=(7, 6), xlabel="Cycle", xticks=None,
-            title=f"SCR {tag} — mean |error| ({unit}), interpolated: cycle x capacity",
+            title=f"{tag} — mean |error| ({unit}), interpolated: cycle x capacity",
             cbar_label=cbar_label,
             out_path=figures_dir / f"error_heatmap_capacity_cycle{suffix}_{tag}.png",
             vmax=vmax,
@@ -433,7 +433,7 @@ def _plot_hi_importance_ranking(run_dir: Path, figures_dir: Path, spec) -> None:
     print(f"[test] 저장: {out_path}")
 
 
-def _export_for_visualize(run_dir: Path, evaluator: SCREvaluator, test_modes: dict) -> None:
+def _export_for_visualize(run_dir: Path, evaluator: SOHEvaluator, test_modes: dict) -> None:
     """metrics/metrics.json과 predictions/test_predictions.csv를 저장한다.
 
     csv는 세그먼트마다 한 줄이다. soh는 초기 용량 대비 비율이고, Ah 열은 거기에 초기 용량을 곱한

@@ -1,10 +1,11 @@
-"""SCR 모델. 방향(충전/방전) 게이트와 용량 회귀 헤드로 SOH를 추정한다.
+"""방향(충전/방전) 게이트와 회귀기로 SOH를 추정하는 모델.
 
 흐름:
   1. 방향 게이트: 방향마다 HardConcreteGate 하나가 HI N_HI개 중 회귀에 쓸 것을 고른다.
-  2. 회귀 헤드: [게이트를 통과한 HI || direction || cap_init] → SOH 비율.
+  2. 회귀기: [게이트를 통과한 HI || direction || cap_init] → SOH 비율.
 
-`scen_gates`, `scen_idx`, `n_scenarios`는 체크포인트·저장 형식에 맞춰 남긴 옛 이름이다.
+`scen_gates`, `scen_idx`, `n_scenarios`, `cap_head`는 체크포인트·저장 형식에 맞춰 남긴 옛 이름이다.
+`cap_head`가 회귀기다.
 지금은 시나리오가 방향 2개뿐이다(0=충전 chg, 1=방전 dis).
 """
 
@@ -17,18 +18,18 @@ import torch.nn as nn
 
 from common.scenario import noscen_spec
 from utils.hi_schema import N_HI
-from models.cap_heads import build_cap_head
+from models.regressors import build_regressor
 from models.hard_concrete import HardConcreteGate
 from utils.legacy_config import check_model_cfg
 
 
-class SCRModel(nn.Module):
-    """방향 게이트 2개와 회귀 헤드 하나로 이루어진 SOH 추정 모델.
+class GatedSOHModel(nn.Module):
+    """방향 게이트 2개와 회귀기 하나로 이루어진 SOH 추정 모델.
 
     Args:
-        d_head: 회귀 헤드의 은닉 차원.
-        dropout: 회귀 헤드의 dropout 비율.
-        model_cfg: 설정의 model 섹션. regression_model 등 헤드 선택에 쓴다.
+        d_head: 회귀기의 은닉 차원.
+        dropout: 회귀기의 dropout 비율.
+        model_cfg: 설정의 model 섹션. regression_model 등 회귀기 선택에 쓴다.
         spec: ScenarioSpec. None이면 noscen_spec()(방향 2개)을 쓴다.
 
     Raises:
@@ -59,12 +60,12 @@ class SCRModel(nn.Module):
                 and len(spec.charge_scenario_ids) == 1 and len(spec.discharge_scenario_ids) == 1):
             bad.append(f"noscen spec(시나리오 2개·클래스 1개)이 아님(n_scenarios={self.n_scenarios})")
         if bad:
-            raise ValueError("SCRModel(방향 게이트): " + "; ".join(bad))
+            raise ValueError("GatedSOHModel(방향 게이트): " + "; ".join(bad))
         self._build_scen_gates()
 
-        # 회귀 헤드 입력: 게이트를 통과한 HI(N_HI) || direction(1) || cap_init(1).
-        # 헤드 종류는 model_cfg["regression_model"]로 고른다.
-        self.cap_head = build_cap_head(model_cfg or {}, d_head=d_head, dropout=dropout)
+        # 회귀기 입력: 게이트를 통과한 HI(N_HI) || direction(1) || cap_init(1).
+        # 회귀기 종류는 model_cfg["regression_model"]로 고른다.
+        self.cap_head = build_regressor(model_cfg or {}, d_head=d_head, dropout=dropout)
 
     def _build_scen_gates(self) -> None:
         """방향마다 HI N_HI개짜리 게이트를 하나씩 만든다."""
@@ -116,7 +117,7 @@ class SCRModel(nn.Module):
                 cap_init (B,)를 담은 dict.
 
         Returns:
-            cap_pred (B,): SOH 비율 예측값.
+            soh_pred (B,): SOH 비율 예측값.
             scen_z (B,N_HI): 방향 게이트 값.
         """
         x         = batch["x_hi"]                           # (B, N_HI)
@@ -129,15 +130,15 @@ class SCRModel(nn.Module):
         scen_x, scen_z = self._apply_scen_gate(x, scen_idx) # (B, N_HI)
 
         feat = torch.cat([scen_x, direction.unsqueeze(1), batch["cap_init"].unsqueeze(1)], dim=1)
-        cap_pred = self.cap_head(feat)                       # (B,)
-        return {"cap_pred": cap_pred, "scen_z": scen_z}
+        soh_pred = self.cap_head(feat)                       # (B,)
+        return {"soh_pred": soh_pred, "scen_z": scen_z}
 
     # ------------------------------------------------------------------
     # Inference helpers
     # ------------------------------------------------------------------
     @torch.no_grad()
     def regression_effective_masks(self) -> torch.Tensor:
-        """평가 모드에서 방향별로 회귀 헤드에 실제로 들어가는 HI를 0/1로 돌려준다.
+        """평가 모드에서 방향별로 회귀기에 실제로 들어가는 HI를 0/1로 돌려준다.
 
         forward()와 같은 게이트 함수를 쓴다. 호출 전의 train/eval 상태는 되돌려 놓는다.
 

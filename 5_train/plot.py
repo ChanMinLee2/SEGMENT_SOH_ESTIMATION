@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from models.scr_model import SCRModel
+from models.gated_soh_model import GatedSOHModel
 
 
 def plot_loss_curves(log_path: Path, output_path: Path) -> None:
@@ -91,7 +91,7 @@ def plot_loss_curves(log_path: Path, output_path: Path) -> None:
 
 
 def plot_gate_probs(
-    model: SCRModel,
+    model: GatedSOHModel,
     output_path: Path,
     hi_cols_ref: list[str],
     scen_k: int,

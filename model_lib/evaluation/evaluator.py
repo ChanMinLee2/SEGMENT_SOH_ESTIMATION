@@ -1,6 +1,6 @@
-"""SCR 평가기. 예측, 지표 계산, 평가 그림을 맡는다.
+"""평가기. 예측, 지표 계산, 평가 그림을 맡는다.
 
-6_eval/test.py가 SCREvaluator를 만들어 쓴다.
+6_eval/test.py가 SOHEvaluator를 만들어 쓴다.
   evaluate_oracle        : 예측하고 전체 지표와 방향별·데이터셋별 지표를 계산한다.
   plot_scatter          : figures/scatter_*.png (예측 대 정답 산점도).
   plot_capacity_curves  : figures/capacity_curve_*.png (대표 셀의 용량 곡선과 오차).
@@ -52,11 +52,11 @@ def _infer_dataset_from_cell_id(cell_id: str) -> str:
     return "MIT"
 
 
-class SCREvaluator:
+class SOHEvaluator:
     """학습된 모델로 예측하고 지표와 그림을 만든다.
 
     Args:
-        model: 평가할 SCRModel.
+        model: 평가할 GatedSOHModel.
         device: 추론 장치.
         figures_dir: 그림을 저장할 폴더. 없으면 만든다.
         rep_cells: 용량 곡선을 그릴 대표 셀 ID들.
@@ -96,7 +96,7 @@ class SCREvaluator:
             batch_d = {k: v.to(self.device) for k, v in batch.items()}
             out = self.model(batch_d)
 
-            preds.append(out["cap_pred"].cpu().numpy())
+            preds.append(out["soh_pred"].cpu().numpy())
             trues.append(batch["target"].numpy())
             scen_idxs.append(batch_d["scen_idx"].cpu().numpy())
             directions.append(batch["direction"].numpy())
@@ -184,7 +184,7 @@ class SCREvaluator:
 
         fig, ax = plt.subplots(figsize=(5, 5))
         ax.scatter(t, p, s=5, alpha=0.4)
-        title = f"SCR {tag} — pred vs true"
+        title = f"{tag} — pred vs true"
 
         lim = [min(t.min(), p.min()) * 0.98, max(t.max(), p.max()) * 1.02]
         ax.plot(lim, lim, "r--", linewidth=1)

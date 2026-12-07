@@ -175,7 +175,7 @@ def patch_train(original: str, cfg: dict) -> str:
     text = S(text, r"^ACTIVE_FORCE_EXTRACT = (True|False)", "ACTIVE_FORCE_EXTRACT = False", "ACTIVE_FORCE_EXTRACT")
     text = S(text, r"^ACTIVE_LAMBDA_L0_OVERRIDE = \S+", f"ACTIVE_LAMBDA_L0_OVERRIDE = {cfg['lambda_l0']!r}",
              "ACTIVE_LAMBDA_L0_OVERRIDE")
-    text = S(text, r'^ACTIVE_P1_TAG = ".*?"', f'ACTIVE_P1_TAG = "{cfg["tag"]}"', "ACTIVE_P1_TAG")
+    text = S(text, r'^ACTIVE_RUN_TAG = ".*?"', f'ACTIVE_RUN_TAG = "{cfg["tag"]}"', "ACTIVE_RUN_TAG")
     text = S(text, r"^ACTIVE_SEED = \S+", f"ACTIVE_SEED = {cfg['seed']}", "ACTIVE_SEED")
     return S(text, r"^ACTIVE_SPLIT_SEED = \S+", "ACTIVE_SPLIT_SEED = 42", "ACTIVE_SPLIT_SEED")
 

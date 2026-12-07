@@ -5,7 +5,7 @@
 
 ## 여러 파일에 걸친 정리
 
-### 2026-12-07 (R10, R11)
+### 2026-12-07 (R10~R12)
 - R10: 쓰이지 않는 코드를 지웠다. 저장만 하고 읽지 않던 것(`SCRModel.n_classes`, `_PROJECT_ROOT`,
   `L0LambdaScheduler`의 `total_epochs`, `compute_metrics`의 `names`, `_build_cell_df`의 `policy`),
   호출이 없던 것(`tqdm` 래퍼, `Segmenter.fit`, `hi_compute.hi_names`와 그 `__main__` 블록,
@@ -19,6 +19,13 @@
   `plot_capacity_curves`, `save_scen_masks_to_json`, `save_effective_regression_his`).
   `model_lib/training/scr_trainer.py`는 `l0_scheduler.py`로 이름을 바꿨다. 옛 존 이름(`dis_hi`,
   `chg_lo`)은 코드에서 없앴다. 저장되는 파일의 이름·키·값은 바뀌지 않았다.
+- R12: 코드의 이름을 논문 용어(게이트, 회귀기, SOH)에 맞췄다. `SCRModel`→`GatedSOHModel`
+  (`models/gated_soh_model.py`), `SCRLoss`→`GatedSOHLoss`(`training/loss.py`),
+  `SCREvaluator`→`SOHEvaluator`(`evaluation/evaluator.py`), `cap_heads.py`→`regressors.py`
+  (`MLPRegressor`, `TransformerRegressor`, `ITransformerRegressor`, `ResNetTabRegressor`,
+  `build_regressor`), 모델 출력 키 `cap_pred`→`soh_pred`, `P1_MODEL_CONFIG`→`MODEL_CONFIG`,
+  `ACTIVE_P1_TAG`→`ACTIVE_RUN_TAG`. 저장 형식에 묶인 이름(`cap_head` state_dict 키, `d_head` 설정 키,
+  `p1v2_runs/`, `p1v2_summary.json`, run 폴더의 `_p1v2_`)은 그대로다.
 
 ## run_pipeline.py
 
@@ -226,12 +233,12 @@
 ### 날짜 미상
 - `plot.py::_plot_step4_correlation`: 공유 컬러바의 대상 axes가 n_segs=6 기준 `[:7]`로 하드코딩돼 있던 것을 `fig.get_axes()` 전체로 바꿨다. n_segs=2인 축에서는 우연히 문제가 없었다.
 
-## model_lib/models/cap_heads.py
+## model_lib/models/regressors.py (옛 cap_heads.py)
 
 ### 2026-11-07
 - TransformerHead에 옵션 세 개를 추가했다. `hi_tokens="category"`(HI 블록을 stat/diff/lfp/morph 토큰 4개로 나눔), `readout="cls"`(CLS 토큰으로 읽기), `attn_off=True`(토큰 간 attention 차단 어블레이션). 기본값이면 이전과 동작과 state_dict 키가 같다.
 
-## model_lib/models/scr_model.py
+## model_lib/models/gated_soh_model.py (옛 scr_model.py)
 
 ### 2026-12-06
 - R9: 회귀 헤드의 참조용량 q_ref 입력과 HL-Gauss 칸별 출력을 제거했다.
@@ -239,7 +246,7 @@
 ### 2026-12-04
 - R1: 분류기(분류용 게이트, 분류 헤드, CE)와 그에 딸린 concat/union 모드를 제거했다. 옛 run 설정의 분류기 키는 `utils/legacy_config.py`가 검사한다.
 
-## model_lib/training/scr_loss.py
+## model_lib/training/loss.py (옛 scr_loss.py)
 
 ### 2026-12-06
 - R9: HI 카테고리 비용 가중 L0, SOH 구간 가중 MSE, HL-Gauss 손실을 제거했다. 셋 다 기본값이 꺼져 있던 실험 토글이다.
@@ -286,7 +293,7 @@
 - HI가 전부 NaN인 세그먼트를 로딩 단계에서 버리게 했다. `hi_correlation.py`가 HI를 계산하지 못한 경우(예: 충전 데이터 부족으로 q_tc < cap*0.6, `_chg_incomplete`)다. `SegmentNormalizer.fit()`은 nanmean/nanstd를 쓰므로 이런 행을 빼도 정규화 통계는 달라지지 않는다.
 - 표준 DataLoader 대신 `FastTensorLoader`를 추가했다. 배치 2048에서 키마다 샘플별 `torch.stack`을 하는 비용이 에폭 시간을 크게 잡아먹었다.
 
-## model_lib/evaluation/scr_evaluator.py
+## model_lib/evaluation/evaluator.py (옛 scr_evaluator.py)
 
 ### 2026-12-04
 - R1: 분류기 라우팅(hard/soft)과 분류 지표를 제거했다. 평가는 정답 방향으로 라우팅하는 oracle 하나만 남았다.

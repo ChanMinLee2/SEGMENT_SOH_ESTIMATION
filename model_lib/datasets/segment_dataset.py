@@ -1,4 +1,4 @@
-"""SCR용 세그먼트 단위 데이터 로딩, 분할, 정규화, PyTorch Dataset.
+"""세그먼트 단위 데이터 로딩, 분할, 정규화, PyTorch Dataset.
 
 흐름(build_datasets):
   1. native seg pkl을 읽는다. 행 하나가 세그먼트 하나다.
@@ -309,7 +309,7 @@ def _compute_cap_init_raw(df: pd.DataFrame, cfg: dict) -> np.ndarray:
 
 
 class SegmentDataset(Dataset):
-    """세그먼트 하나가 샘플 하나인 Dataset. __getitem__이 SCRModel 입력 dict를 돌려준다.
+    """세그먼트 하나가 샘플 하나인 Dataset. __getitem__이 GatedSOHModel 입력 dict를 돌려준다.
 
     샘플의 텐서:
       x_hi       : (N_HI,)   z-score한 HI [float32]

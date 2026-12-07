@@ -6,7 +6,7 @@
 지금 코드로 재현할 수 없으므로 LegacyRunError로 멈춘다. 표에 없는 키는 검사하지 않는다.
 
 검사 함수:
-  check_model_cfg : model 섹션. SCRModel 생성자가 부른다.
+  check_model_cfg : model 섹션. GatedSOHModel 생성자가 부른다.
   check_config    : config.yaml의 model·loss 섹션.
   check_summary   : p1v2_summary.json 최상위 키.
 """
@@ -28,7 +28,7 @@ _MODEL_KEYS = {
     "probe_union_into_scen": False,
     "l0_separate": False,
     "d_probe": _ANY,                       # 분류 헤드 폭
-    "scen_head_embed": False,              # 시나리오별 회귀 헤드 투영
+    "scen_head_embed": False,              # 시나리오별 회귀기 투영
     "with_raw_cnn": False,                 # 원시 곡선 CNN 입력
     "soc_ref_to_regression": False,        # q_ref 회귀 입력
     "reg_loss": "mse",                     # HL-Gauss 손실

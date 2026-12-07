@@ -1,4 +1,4 @@
-"""SCRModel의 방향 게이트 상태를 JSON으로 저장한다.
+"""GatedSOHModel의 방향 게이트 상태를 JSON으로 저장한다.
 
 5_train/train.py가 학습이 끝난 뒤 부른다.
   save_scen_masks_to_json        : 방향별 gate_prob 순위 전체 (gates/regression_HIs.json).
@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from models.scr_model import SCRModel
+from models.gated_soh_model import GatedSOHModel
 
 
 def _ranked_indices(gate) -> tuple[list[int], list[float]]:
@@ -25,14 +25,14 @@ def _ranked_indices(gate) -> tuple[list[int], list[float]]:
 
 
 def save_scen_masks_to_json(
-    model: SCRModel,
+    model: GatedSOHModel,
     json_path: Path,
     hi_cols_by_seg: dict[int, list[str]],
 ) -> None:
     """방향마다 모든 HI를 gate_prob가 큰 순으로 줄 세워 저장한다.
 
     Args:
-        model: 학습된 SCRModel.
+        model: 학습된 GatedSOHModel.
         json_path: 저장할 파일. 상위 폴더가 없으면 만든다.
         hi_cols_by_seg: 방향 번호 → HI 이름 목록(게이트 자리 순서).
     """
@@ -52,11 +52,11 @@ def save_scen_masks_to_json(
 
 
 def save_effective_regression_his(
-    model: SCRModel,
+    model: GatedSOHModel,
     json_path: Path,
     hi_cols_by_seg: dict[int, list[str]],
 ) -> None:
-    """방향마다 회귀 헤드에 실제로 들어가는 HI(평가 모드에서 게이트가 열린 것)를 저장한다.
+    """방향마다 회귀기에 실제로 들어가는 HI(평가 모드에서 게이트가 열린 것)를 저장한다.
 
     mode 필드는 항상 "direction"이다. 옛 파일과 같은 스키마를 유지하려고 둔다.
     """

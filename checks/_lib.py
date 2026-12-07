@@ -36,7 +36,7 @@ STAGE0_RUNS = [
 TJU_RUN = STAGE0_RUNS[2]
 CHECK_TAG = "zzcheck"
 
-STAGES = ["R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11"]
+STAGES = ["R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12"]
 
 
 def stage_idx(stage: str) -> int:
@@ -71,7 +71,7 @@ def write_check_params(dst_dir: Path, *, epochs: int = 14) -> Path:
 
 # ===== checks/_lib.py 덮어쓰기(검증 전용, 실제 parameters.py는 그대로) =====
 FIXED_DEVICE = "cpu"
-ACTIVE_P1_TAG = "{CHECK_TAG}"
+ACTIVE_RUN_TAG = "{CHECK_TAG}"
 ACTIVE_SEED = 42
 ACTIVE_SPLIT_SEED = 42
 ACTIVE_LAMBDA_L0_OVERRIDE = 3e-3
@@ -88,11 +88,11 @@ FIXED_TEST_CHECKPOINT_OVERRIDE = None
 FIXED_CANONICAL_DATASETS = ["TJU"]
 ACTIVE_DATA_DIR = "{data_dir}"
 ACTIVE_SEG_DATA_DIR = "{seg_dir}"
-P1_MODEL_CONFIG["data"]["datasets"] = ["TJU"]
-P1_MODEL_CONFIG["loss"]["lambda_l0_ramp_epochs"] = 3
-P1_MODEL_CONFIG["training"]["lr"] = 0.03          # 14에폭 안에 게이트 일부가 닫히도록(열린 HI 39·42개)
-P1_MODEL_CONFIG["training"]["warmup_epochs"] = 1
-P1_MODEL_CONFIG["model"]["regression_model"] = "transformer"
+MODEL_CONFIG["data"]["datasets"] = ["TJU"]
+MODEL_CONFIG["loss"]["lambda_l0_ramp_epochs"] = 3
+MODEL_CONFIG["training"]["lr"] = 0.03          # 14에폭 안에 게이트 일부가 닫히도록(열린 HI 39·42개)
+MODEL_CONFIG["training"]["warmup_epochs"] = 1
+MODEL_CONFIG["model"]["regression_model"] = "transformer"
 '''
     dst_dir.mkdir(parents=True, exist_ok=True)
     out = dst_dir / "parameters.py"

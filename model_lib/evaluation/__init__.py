@@ -1,1 +1,1 @@
-from evaluation.scr_evaluator import SCREvaluator
+from evaluation.evaluator import SOHEvaluator

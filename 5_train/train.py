@@ -1,6 +1,6 @@
-"""Step 5: 방향 게이트와 회귀 헤드를 함께 학습한다.
+"""Step 5: 방향 게이트와 회귀기를 함께 학습한다.
 
-모델은 방향별(충전/방전) HardConcrete 게이트로 HI를 고르고, 회귀 헤드 하나로 SOH를 예측한다.
+모델은 방향별(충전/방전) HardConcrete 게이트로 HI를 고르고, 회귀기 하나로 SOH를 예측한다.
 손실은 MSE + lambda_l0 * L0 페널티다. L0 페널티는 열린 게이트 확률의 합이다.
 
 설정은 전부 parameters.py에서 읽는다. CLI 인자는 실험 폴더를 정하는 --output-dir 하나다.
@@ -57,8 +57,8 @@ from utils.hi_schema import N_HI, get_hi_cols_for_seg, get_native_hi_cols, EXCLU
 from utils.metrics import rmse as _rmse, r2 as _r2  # noqa: E402
 from utils.tqdm_utils import trange, write as tqdm_write  # noqa: E402
 from datasets.segment_dataset import build_datasets, FastTensorLoader  # noqa: E402
-from models.scr_model import SCRModel  # noqa: E402
-from training.scr_loss import SCRLoss  # noqa: E402
+from models.gated_soh_model import GatedSOHModel  # noqa: E402
+from training.loss import GatedSOHLoss  # noqa: E402
 from training.l0_scheduler import L0LambdaScheduler  # noqa: E402
 from common.scenario import get_segmenter  # noqa: E402
 
@@ -70,14 +70,14 @@ from utils.gate_io import (  # noqa: E402
 from plot import plot_loss_curves, plot_gate_probs  # noqa: E402
 import parameters as P  # noqa: E402  실행 설정은 전부 여기서 읽는다
 
-# --output-dir 없이 단독 실행할 때만 쓰는 기본 위치다. run_pipeline.py의 P1V2_RUNS_DIR과 같은
+# --output-dir 없이 단독 실행할 때만 쓰는 기본 위치다. run_pipeline.py의 RUNS_DIR과 같은
 # 경로이고, 파이프라인은 항상 --output-dir을 넘긴다.
 RESULTS_DIR = PROJECT_ROOT / "model_lib" / "results" / "p1v2_runs"
 
 
 def _parse_args() -> argparse.Namespace:
     """--output-dir 하나만 받는다. 나머지 설정은 parameters.py에서 읽는다."""
-    p = argparse.ArgumentParser(description="Phase1 v2 — 체크포인트 기준 변경 + temperature annealing")
+    p = argparse.ArgumentParser(description="Step 5: 방향 게이트와 회귀기를 함께 학습한다")
     p.add_argument("--output-dir", default=None, dest="output_dir",
                    help="run 산출물(gates/checkpoints/logs/config.yaml 등)을 저장할 폴더를 "
                         "직접 지정 — 주어지면 이 경로를 그대로 쓰고, RESULTS_DIR 밑에 "
@@ -95,7 +95,7 @@ def _resolve_device(s: str) -> torch.device:
     return torch.device(s)
 
 
-def _gate_saturation_fraction(model: SCRModel) -> float:
+def _gate_saturation_fraction(model: GatedSOHModel) -> float:
     """게이트 확률이 0.1 초과 0.9 미만인 게이트의 비율을 돌려준다.
 
     두 방향 게이트의 모든 HI를 합쳐서 센다. 값이 낮을수록 게이트가 0이나 1 쪽으로 확실히
@@ -108,7 +108,7 @@ def _gate_saturation_fraction(model: SCRModel) -> float:
     return float(((p > 0.1) & (p < 0.9)).float().mean().item())
 
 
-def _mean_off_hi_count(model: SCRModel) -> float:
+def _mean_off_hi_count(model: GatedSOHModel) -> float:
     """게이트 확률이 0.5 이하인 HI 개수를 방향별로 세어 두 방향의 평균을 돌려준다.
 
     로그의 n_hi_off 열이 되고 loss_curves.png의 세 번째 그림에 쓰인다. 게이트 파라미터만으로
@@ -124,7 +124,7 @@ def _mean_off_hi_count(model: SCRModel) -> float:
 def t1_set_params_and_config() -> SimpleNamespace:
     """parameters.py의 실행 값을 모으고 cfg와 세그먼터 spec을 만든다.
 
-    cfg는 P.P1_MODEL_CONFIG의 사본에 축 설정, 분할 시드, 데이터 경로를 채운 것이다.
+    cfg는 P.MODEL_CONFIG의 사본에 축 설정, 분할 시드, 데이터 경로를 채운 것이다.
     torch와 numpy의 난수 시드도 여기서 고정한다.
     """
     seed = P.ACTIVE_SEED if P.ACTIVE_SEED is not None else P.FIXED_DEFAULT_SEED
@@ -141,7 +141,7 @@ def t1_set_params_and_config() -> SimpleNamespace:
     max_epochs_override = P.ACTIVE_MAX_EPOCHS
     patience = P.ACTIVE_PATIENCE if P.ACTIVE_PATIENCE is not None else 60
     batch_size_override = P.ACTIVE_BATCH_SIZE
-    tag = P.ACTIVE_P1_TAG
+    tag = P.ACTIVE_RUN_TAG
     lambda_l0_override = P.ACTIVE_LAMBDA_L0_OVERRIDE
     l0_warmup_epochs_override = P.FIXED_L0_WARMUP_EPOCHS_OVERRIDE
     l0_norm_constant = P.FIXED_L0_NORM_CONSTANT
@@ -151,7 +151,7 @@ def t1_set_params_and_config() -> SimpleNamespace:
     torch.manual_seed(seed)
     np.random.seed(seed)
 
-    cfg = copy.deepcopy(P.P1_MODEL_CONFIG)
+    cfg = copy.deepcopy(P.MODEL_CONFIG)
 
     cfg["scenario"] = {"axis": seg_axis, "axis_config": axis_cfg}
     cfg["data"]["split_seed"] = split_seed
@@ -214,16 +214,16 @@ def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace) -
     train_loader = FastTensorLoader(data.train_ds, tr_cfg["batch_size"], shuffle=True)
     val_loader = FastTensorLoader(data.val_ds, tr_cfg["batch_size"], shuffle=False)
 
-    # 회귀 헤드 종류(regression_model)는 cfg["model"]의 값을 그대로 쓴다.
+    # 회귀기 종류(regression_model)는 cfg["model"]의 값을 그대로 쓴다.
     p1_model_cfg = dict(cfg["model"])
 
-    model = SCRModel(
+    model = GatedSOHModel(
         d_head=cfg["model"]["d_head"], dropout=cfg["model"]["dropout"],
         spec=params.spec, model_cfg=p1_model_cfg,
     ).to(params.device)
     loss_cfg = cfg["loss"]
     # 여기서 넘기는 lambda_l0는 자리만 채운다. 학습 루프가 에폭마다 loss_fn.lambda_l0를 덮어쓴다.
-    loss_fn = SCRLoss(lambda_l0=loss_cfg["lambda_l0"],
+    loss_fn = GatedSOHLoss(lambda_l0=loss_cfg["lambda_l0"],
                        l0_norm_constant=params.l0_norm_constant).to(params.device)
     if params.l0_norm_constant is not None:
         print(f"[train] l0-norm-constant 적용: _l0_penalty를 n_scenarios 대신 "
@@ -231,7 +231,7 @@ def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace) -
 
     if params.lambda_l0_override is not None:
         loss_cfg["lambda_l0"] = params.lambda_l0_override
-        print(f"[train] lambda_l0_override: {params.lambda_l0_override} (P1_MODEL_CONFIG 값 대신 사용)")
+        print(f"[train] lambda_l0_override: {params.lambda_l0_override} (MODEL_CONFIG 값 대신 사용)")
 
     epochs = params.max_epochs_override if params.max_epochs_override is not None else tr_cfg["epochs"]
     if params.max_epochs_override is not None:
@@ -239,7 +239,7 @@ def t4_build_model_and_hparams(params: SimpleNamespace, data: SimpleNamespace) -
     warmup_ep = tr_cfg.get("warmup_epochs", 10)
     if params.l0_warmup_epochs_override is not None:
         loss_cfg["lambda_l0_warmup_epochs"] = params.l0_warmup_epochs_override
-        print(f"[train] l0_warmup_epochs_override: {params.l0_warmup_epochs_override} (P1_MODEL_CONFIG 값 대신 사용)")
+        print(f"[train] l0_warmup_epochs_override: {params.l0_warmup_epochs_override} (MODEL_CONFIG 값 대신 사용)")
     # lambda_l0 일정. loss_cfg["lambda_l0_schedule"]이 "delayed_warmup"이면 워밍업 동안 0이고
     # 그 뒤 증가 구간에 걸쳐 목표값까지 선형으로 오른다. "none"이거나 목표값이 0이면 처음부터 목표값이다.
     l0_scheduler = L0LambdaScheduler(target=loss_cfg["lambda_l0"], loss_cfg=loss_cfg)
@@ -355,7 +355,7 @@ def t6_run_training_loop(params: SimpleNamespace, hyperparams: SimpleNamespace, 
     best_epoch = -1  # 0부터 센 선택 에폭. -1이면 아직 선택이 없다
     no_improve = 0  # 후보 구간에서 선택 없이 연속으로 지난 에폭 수
 
-    for epoch in trange(epochs, desc=f"[p1v2:{params.tag}] seed={params.seed}"):
+    for epoch in trange(epochs, desc=f"[train:{params.tag}] seed={params.seed}"):
         # 학습률 워밍업: 처음 warmup_ep 에폭 동안 lr/warmup_ep에서 lr까지 선형으로 올린다.
         if epoch < warmup_ep:
             lr = tr_cfg["lr"] * (epoch + 1) / warmup_ep
@@ -397,7 +397,7 @@ def t6_run_training_loop(params: SimpleNamespace, hyperparams: SimpleNamespace, 
             losses["total"].backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), tr_cfg.get("grad_clip", 1.0))
             optimizer.step()
-            tr_preds.append(out["cap_pred"].detach().cpu())
+            tr_preds.append(out["soh_pred"].detach().cpu())
             tr_targets.append(batch["target"].cpu())
             # loss_curves.png에 쓸 손실 항. 에폭 끝에 배치 평균을 낸다.
             tr_mse_sum += losses["mse"].item()
@@ -418,7 +418,7 @@ def t6_run_training_loop(params: SimpleNamespace, hyperparams: SimpleNamespace, 
             for batch in val_loader:
                 batch = {k: v.to(device) for k, v in batch.items()}
                 out = model(batch)
-                val_preds.append(out["cap_pred"].cpu())
+                val_preds.append(out["soh_pred"].cpu())
                 val_targets.append(batch["target"].cpu())
         val_p, val_t = torch.cat(val_preds).numpy(), torch.cat(val_targets).numpy()
         val_rmse_v, val_r2_v = float(_rmse(val_t, val_p)), float(_r2(val_t, val_p))

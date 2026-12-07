@@ -1,4 +1,4 @@
-"""SCR 모델 입력 HI의 목록과 순서.
+"""모델 입력 HI의 목록과 순서.
 
 세그먼트 하나의 HI는 STAT(20) + DIFF(20) + LFP(20) + MORPH(6) = 66개다. 이 순서가 곧
 hi_00.. 컬럼 순서이고 게이트의 자리 순서다.
@@ -8,7 +8,7 @@ hi_00.. 컬럼 순서이고 게이트의 자리 순서다.
   SOH_EXCLUDE_DQDV_LEAK=1 : diff_dqdv_area를 뺀다.
   둘 다 0(기본)이면 66, STAT만 켜면 64, DQDV만 켜면 65, 둘 다 켜면 63이다.
 
-왜 환경변수인가. N_HI는 게이트와 헤드의 층 크기를 정하는 상수이고 여러 모듈이 임포트할 때
+왜 환경변수인가. N_HI는 게이트와 회귀기의 층 크기를 정하는 상수이고 여러 모듈이 임포트할 때
 읽는다. 명령행 인자를 해석하는 시점에는 이미 늦으므로 프로세스를 띄우기 전에 정해야 한다.
 N_HI가 다르면 체크포인트 구조가 다르다. 그래서 평가할 때도 학습 때와 같은 값을 줘야 한다.
 run_pipeline.py는 parameters.py의 ACTIVE_N_HI에 맞춰 두 환경변수를 Step 5~6에 넘기고,
@@ -85,7 +85,7 @@ def get_hi_cols_for_seg(seg: str) -> list[str]:
 def get_hi_category_counts() -> list[tuple[str, int]]:
     """(category, HI 개수)를 stat → diff → lfp → morph 순서로 돌려준다.
 
-    HI 블록에서 같은 카테고리는 연속 구간이다. cap_heads.py가 카테고리 토큰을 나눌 때 쓴다.
+    HI 블록에서 같은 카테고리는 연속 구간이다. regressors.py가 카테고리 토큰을 나눌 때 쓴다.
     """
     counts: list[tuple[str, int]] = []
     for cat, _ in _iter_included_hi_keys():

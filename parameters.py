@@ -2,7 +2,7 @@
 
 - ACTIVE_*: 실험마다 자주 바꾸는 값.
 - FIXED_*: 거의 바꾸지 않는 값.
-- P1_MODEL_CONFIG: 학습과 평가가 쓰는 모델·손실·학습 설정.
+- MODEL_CONFIG: 학습과 평가가 쓰는 모델·손실·학습 설정.
 
 값은 모두 이 파일에서 고친다. run_pipeline.py와 각 스텝 스크립트가 여기서 직접 읽는다.
 
@@ -33,10 +33,10 @@ FIXED_DATASET_GROUP = "lfp"             # Step 4 데이터셋 그룹: lfp|ncm|al
 FIXED_CANONICAL_DATASETS = ["MIT", "HUST"]  # Step 5~6이 읽을 데이터셋
 
 # ── 학습(Step 5) ─────────────────────────────────────────────────────────
-ACTIVE_MAX_EPOCHS = None                # 최대 에폭. None이면 P1_MODEL_CONFIG의 값(500)
+ACTIVE_MAX_EPOCHS = None                # 최대 에폭. None이면 MODEL_CONFIG의 값(500)
 ACTIVE_PATIENCE = None                  # 조기 종료 patience(에폭). None이면 60
-ACTIVE_BATCH_SIZE = None               # 배치 크기. None이면 P1_MODEL_CONFIG의 값(2048)
-ACTIVE_LAMBDA_L0_OVERRIDE = 0.000237    # L0 가중치 λ. None이면 P1_MODEL_CONFIG의 lambda_l0
+ACTIVE_BATCH_SIZE = None               # 배치 크기. None이면 MODEL_CONFIG의 값(2048)
+ACTIVE_LAMBDA_L0_OVERRIDE = 0.000237    # L0 가중치 λ. None이면 MODEL_CONFIG의 lambda_l0
 
 # ── HI 개수 ──────────────────────────────────────────────────────────────
 # 용량을 직접 드러낼 수 있는 HI(leak 후보)를 얼마나 뺄지 정한다.
@@ -50,7 +50,7 @@ N_HI_TO_ENV = {
 }
 
 # ── 태그/경로 ────────────────────────────────────────────────────────────
-ACTIVE_P1_TAG = "hi63_noscen_dir_trm_l0-2.37e-4_n2-20_k6"  # 실험 폴더 이름에 붙는 태그
+ACTIVE_RUN_TAG = "hi63_noscen_dir_trm_l0-2.37e-4_n2-20_k6"  # 실험 폴더 이름에 붙는 태그
 ACTIVE_REP_CELLS = None                 # 평가 그림에 쓸 대표 셀. None이면 자동으로 5개를 고른다
 
 # ── 세그먼트 설정(Step 4~6 공통) ─────────────────────────────────────────
@@ -105,13 +105,13 @@ FIXED_SEG_AXIS = "q_frac_ref"           # 세그멘터 이름(common/scenario의
 # ── Step 5(학습) ─────────────────────────────────────────────────────────
 FIXED_TRAIN_CYCLE_FRAC = None           # 학습에 쓸 사이클 비율(0~1). None이면 전체
 FIXED_BETA_MIN = None                   # 게이트 온도 β의 최솟값. None이면 0.1
-FIXED_L0_WARMUP_EPOCHS_OVERRIDE = None  # L0 가중치를 0으로 두는 에폭 수. None이면 P1_MODEL_CONFIG의 값
+FIXED_L0_WARMUP_EPOCHS_OVERRIDE = None  # L0 가중치를 0으로 두는 에폭 수. None이면 MODEL_CONFIG의 값
 FIXED_L0_NORM_CONSTANT = None           # L0 항을 나누는 수. None이면 방향 게이트 수(2).
                                          # 정수를 주면 그 값으로 나눈다. 옛 6-게이트 run과
                                          # 게이트당 압력을 맞춰 비교할 때만 쓴다
 FIXED_VAL_RMSE_EPSILON = 0.00005        # 체크포인트 교체에 필요한 검증 RMSE 최소 개선폭
 FIXED_DEVICE = None                     # 연산 장치. None이면 자동(cuda 우선). Step 5·6 공용
-FIXED_SCEN_K_COUNT = None               # 게이트 확률 그림에 넘기는 top-k. None이면 P1_MODEL_CONFIG의 값(25)
+FIXED_SCEN_K_COUNT = None               # 게이트 확률 그림에 넘기는 top-k. None이면 MODEL_CONFIG의 값(25)
 # ── Step 6(평가) ──────────────────────────────────────────────────────────
 FIXED_TEST_CHECKPOINT_OVERRIDE = None   # 평가할 체크포인트 경로.
                                          # None이면 <run-dir>/checkpoints/best_by_saturation.pt
@@ -132,7 +132,7 @@ FIXED_STEP4_DIAG_MAXDEV_THRESH = {"discharge": 0.40, "charge": 0.25}  # 최대�
 # ═══════════════════════════════════════════════════════════════════════════
 # 학습을 시작할 때 이 dict의 사본이 run 폴더의 config.yaml로 저장되고, 평가는 그 파일을 읽는다.
 # 데이터 경로와 세그먼트 설정은 위의 값을 그대로 참조한다.
-P1_MODEL_CONFIG: dict = {
+MODEL_CONFIG: dict = {
     "data": {
         "data_dir": ACTIVE_DATA_DIR,
         "seg_data_dir": ACTIVE_SEG_DATA_DIR,
@@ -144,7 +144,7 @@ P1_MODEL_CONFIG: dict = {
         "datasets": FIXED_CANONICAL_DATASETS.copy(),
     },
     "model": {
-        "d_head": 128,                   # 회귀 헤드의 은닉 폭(transformer에서는 d_model)
+        "d_head": 128,                   # 회귀기의 은닉 폭(transformer에서는 d_model)
         "dropout": 0.2,
         "tr_n_heads": 4,                 # attention 헤드 수(transformer 계열 전용)
         "tr_n_layers": 2,                # 인코더 층 수
@@ -154,7 +154,7 @@ P1_MODEL_CONFIG: dict = {
         "tr_attn_off": False,            # True면 토큰이 자기 자신만 본다(어블레이션용)
         "resnet_n_blocks": 4,           # resnet_tab 전용
         "resnet_d_hidden_factor": 2.0,
-        "regression_model": "transformer",       # 회귀 헤드: mlp|transformer|i_transformer|resnet_tab
+        "regression_model": "transformer",       # 회귀기: mlp|transformer|i_transformer|resnet_tab
         "mlp_hidden_dims": [128, 64],
     },
     "loss": {

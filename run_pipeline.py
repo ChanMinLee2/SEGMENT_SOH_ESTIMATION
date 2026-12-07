@@ -43,7 +43,7 @@ for _stream in (sys.stdout, sys.stderr):
 ROOT = Path(__file__).resolve().parent
 
 # 실험 폴더 위치. 폴더 이름은 "{MMDD_HHMM}_p1v2_{tag}_seed{seed}"다.
-P1V2_RUNS_DIR = ROOT / "model_lib" / "results" / "p1v2_runs"
+RUNS_DIR = ROOT / "model_lib" / "results" / "p1v2_runs"
 
 # (번호, 이름, 스크립트 경로, 기본 추가 인자, --workers 지원 여부)
 STEPS = [
@@ -68,23 +68,23 @@ def _fmt_time(sec: float) -> str:
     return f"{m}분 {s}초" if m else f"{s}초"
 
 
-def _latest_p1v2_run_dir() -> Path | None:
+def _latest_run_dir() -> Path | None:
     """가장 최근에 수정된 run 폴더를 돌려준다. 없으면 None.
 
     Step 6만 실행할 때의 평가 대상이다. config.yaml이 없는 폴더(스윕 기록 폴더, 빈 폴더)는
     건너뛴다.
     """
-    if not P1V2_RUNS_DIR.exists():
+    if not RUNS_DIR.exists():
         return None
-    all_dirs = [d for d in P1V2_RUNS_DIR.iterdir() if d.is_dir() and (d / "config.yaml").exists()]
+    all_dirs = [d for d in RUNS_DIR.iterdir() if d.is_dir() and (d / "config.yaml").exists()]
     if not all_dirs:
         return None
     return max(all_dirs, key=lambda d: d.stat().st_mtime)
 
 
-def _run_dir_for(run_ts: str, p1_tag: str, seed: int) -> Path:
+def _run_dir_for(run_ts: str, run_tag: str, seed: int) -> Path:
     """이번 실행의 실험 폴더 경로."""
-    return P1V2_RUNS_DIR / f"{run_ts}_p1v2_{p1_tag}_seed{seed}"
+    return RUNS_DIR / f"{run_ts}_p1v2_{run_tag}_seed{seed}"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -173,7 +173,7 @@ def main():
     workers = min(P.ACTIVE_WORKERS, os.cpu_count() or 1)
     force_extract = P.ACTIVE_FORCE_EXTRACT
     n_hi = P.ACTIVE_N_HI
-    p1_tag = P.ACTIVE_P1_TAG
+    run_tag = P.ACTIVE_RUN_TAG
     axis_config = json.dumps(P.ACTIVE_AXIS_CONFIG)
     lambda_l0_override = P.ACTIVE_LAMBDA_L0_OVERRIDE
     seed = P.ACTIVE_SEED
@@ -192,7 +192,7 @@ def main():
     # Step 5와 6이 공유하는 실험 폴더. seed가 None이면 train.py와 같은 기본값을 쓴다.
     _seed = seed if seed is not None else P.FIXED_DEFAULT_SEED
     run_ts = datetime.now().strftime("%m%d_%H%M")
-    run_dir = _run_dir_for(run_ts, p1_tag, _seed)
+    run_dir = _run_dir_for(run_ts, run_tag, _seed)
     # 폴더는 학습이 있을 때만 만든다. Step 6만 돌릴 때 빈 폴더가 "가장 최근 run"으로
     # 골라지면 안 되기 때문이다.
     if any(s[0] == 5 for s in selected):
@@ -206,8 +206,8 @@ def main():
     if any(s[0] == 5 for s in selected):
         print(f"  실험 폴더   : {run_dir}")
     if any(s[0] == 5 for s in selected):
-        print(f"  Phase1 설정 : parameters.py: P1_MODEL_CONFIG  (Step 5, train.py)")
-        print(f"  Phase1 tag  : {p1_tag}")
+        print(f"  모델 설정   : parameters.py: MODEL_CONFIG  (Step 5, train.py)")
+        print(f"  run 태그    : {run_tag}")
         print(f"  n-hi        : {n_hi}")
         if lambda_l0_override is not None:
             print(f"  lambda-l0   : {lambda_l0_override} (고정)")
@@ -225,9 +225,9 @@ def main():
 
     # Step 6이 평가할 run. 이번 실행에 학습이 있으면 그 폴더다.
     # 학습이 없고 그 폴더에 체크포인트도 없으면 None이고, Step 6에서 가장 최근 run을 찾는다.
-    p1_run_dir: Path | None = run_dir if any(s[0] == 5 for s in selected) else None
-    if p1_run_dir is None and (run_dir / "checkpoints").exists():
-        p1_run_dir = run_dir
+    eval_run_dir: Path | None = run_dir if any(s[0] == 5 for s in selected) else None
+    if eval_run_dir is None and (run_dir / "checkpoints").exists():
+        eval_run_dir = run_dir
     run_src: str | None = None
 
     for num, name, script, extra, use_workers in selected:
@@ -246,9 +246,9 @@ def main():
 
         # Step 6: 평가할 run 폴더만 넘긴다.
         if num == 6:
-            run_src = str(p1_run_dir) if p1_run_dir else None
+            run_src = str(eval_run_dir) if eval_run_dir else None
             if run_src is None:
-                latest = _latest_p1v2_run_dir()
+                latest = _latest_run_dir()
                 run_src = str(latest) if latest else None
             if run_src:
                 step_extra += ["--run-dir", run_src]
@@ -271,9 +271,9 @@ def main():
 
         if num == 5:
             if ok:
-                print(f"  → run dir: {p1_run_dir}")
+                print(f"  → run dir: {eval_run_dir}")
             else:
-                print(f"  [경고] Step 5 실패 — run dir({p1_run_dir})에 체크포인트가 없을 수 있습니다.")
+                print(f"  [경고] Step 5 실패 — run dir({eval_run_dir})에 체크포인트가 없을 수 있습니다.")
 
         if not ok:
             failed.append(num)

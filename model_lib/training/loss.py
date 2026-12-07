@@ -1,6 +1,6 @@
-"""SCR 손실.
+"""학습 손실.
 
-  L = MSE(cap_pred, target) + lambda_l0 * L0_penalty
+  L = MSE(soh_pred, target) + lambda_l0 * L0_penalty
 
 L0_penalty는 방향 게이트 두 개의 Σ_i P(HI_i가 열림)을 더해 정규화 상수로 나눈 값이다.
 HI마다 비용이 1이므로 "열린 게이트 개수의 기댓값"이 곧 페널티다.
@@ -16,7 +16,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
-class SCRLoss(nn.Module):
+class GatedSOHLoss(nn.Module):
     """MSE에 L0 게이트 페널티를 더한 손실.
 
     Args:
@@ -36,7 +36,7 @@ class SCRLoss(nn.Module):
         model: nn.Module,
     ) -> dict[str, torch.Tensor]:
         """손실을 계산해 {"total", "mse", "l0"}로 돌려준다. l0은 가중치를 곱하기 전 값이다."""
-        mse = F.mse_loss(outputs["cap_pred"], batch["target"])
+        mse = F.mse_loss(outputs["soh_pred"], batch["target"])
         l0 = self._l0_penalty(model)
         total = mse + self.lambda_l0 * l0
         return {"total": total, "mse": mse, "l0": l0}

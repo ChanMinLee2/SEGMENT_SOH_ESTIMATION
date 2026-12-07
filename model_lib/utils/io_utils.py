@@ -10,7 +10,7 @@ def load_config(config_path: str | pathlib.Path) -> Dict[str, Any]:
     """train.py가 save_config()로 저장한 그 run의 config.yaml을 읽는다.
 
     평가 쪽에서 학습 때의 설정을 되살릴 때 쓴다. 학습 설정 자체는 parameters.py의
-    P1_MODEL_CONFIG에서 나온다.
+    MODEL_CONFIG에서 나온다.
     """
     config_path = pathlib.Path(config_path)
     with open(config_path, "r", encoding="utf-8") as f:

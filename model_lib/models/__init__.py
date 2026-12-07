@@ -1,2 +1,2 @@
 from models.hard_concrete import HardConcreteGate
-from models.scr_model import SCRModel
+from models.gated_soh_model import GatedSOHModel
